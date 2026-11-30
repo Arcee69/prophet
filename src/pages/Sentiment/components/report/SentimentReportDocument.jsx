@@ -1,761 +1,503 @@
 import React from 'react';
 import {
-    AxisLabels,
-    BlockLabel,
-    Callout,
-    Donut,
-    FootNote,
-    LegendRow,
-    MeterRow,
-    Page,
-    PageHeader,
-    SectionTitle,
-    SentimentStack,
-    StatTile,
+    BarRow,
+    Card,
+    CardLabel,
+    DivergingBar,
+    KpiTile,
+    Legend,
+    LineChart,
+    Logo,
+    Ring,
+    Slide,
+    SlideHeader,
+    SourceNote,
+    StackedBar,
     Swatch,
     TableHead,
-    TrendChart,
+    Takeaway,
+    TonePill,
 } from './ReportPrimitives';
 import {
-    COLORS,
-    FONT_BODY,
-    FONT_HEAD,
-    PAGE_PADDING_X,
-    PAGE_WIDTH,
-    TONE_COLORS,
+    DECK_COLORS as C,
+    DECK_TONE_COLORS as TONE_COLORS,
+    FONT_DECK,
+    SLIDE_WIDTH,
     clampText,
-    formatCompact,
-    formatDate,
-    formatDateShort,
     formatFull,
 } from './reportTheme';
+import { TONES, TONE_LABEL, formatViews, pct1, share, signed1 } from './buildReportModel';
 
-const CONTENT_WIDTH = PAGE_WIDTH - PAGE_PADDING_X * 2;
-
-const TONE_LABEL = { positive: 'Positive', neutral: 'Neutral', negative: 'Negative' };
-
-// How much text fits before the printed layout would need another line. Measured
-// against Jost at the sizes used below, in the column widths used below.
-const PEAK_HEADLINE_CHARS = 76;   // 3 lines in a third-width card at 13px
-const CONTENT_TITLE_CHARS = 104;  // 2 lines in the content column at 12.5px
-
-// Cover KPI rows: a 293px tile inner width, less the swatch, bar, value column and
-// gaps, leaves ~147px for the brand name — about 26 characters of Lato at 11px.
-const BRAND_ROW_BAR = 58;
-const BRAND_ROW_CHARS = 23;
+// The Sentiment Intelligence deck: 16:9 slides, one data view per card, one sentence
+// of interpretation per slide. Figures come from buildReportModel; nothing here
+// computes anything beyond layout.
 
 const grid = (columns, gap = 16) => ({ display: 'grid', gridTemplateColumns: columns, gap });
+const count = (n) => (n === null || n === undefined ? '—' : formatFull(n));
+const plural = (n, word, many = `${word}s`) => `${formatFull(n)} ${n === 1 ? word : many}`;
 
-// A row of small figures used to give a page's lower half something to say.
-// The column count never drops below three: a brand monitored on one channel would
-// otherwise stretch its single tile the full width of the page.
-const StatStrip = ({ items }) => (
-    <div style={{ ...grid(`repeat(${Math.max(items.length, 3)}, 1fr)`, 14) }}>
+// Positive / neutral / negative, then unscored items in gray if there are any.
+const toneSegments = (tones) => [
+    ...TONES.map((tone) => ({ key: tone, value: tones[tone] || 0, color: TONE_COLORS[tone] })),
+    { key: 'unscored', value: tones.unscored || 0, color: C.faint },
+];
+
+// A row of small figures inside a card.
+const MiniStats = ({ items }) => (
+    <div style={{ ...grid(`repeat(${items.length}, 1fr)`, 12) }}>
         {items.map((item) => (
-            <div key={item.label} style={{ backgroundColor: COLORS.surface, borderRadius: 12, padding: '18px 18px' }}>
-                <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 22, fontWeight: 700, color: item.color || COLORS.ink, letterSpacing: -0.4 }}>
-                    {item.value}
-                </p>
-                <p style={{ margin: '9px 0 0', fontSize: 9.5, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: COLORS.muted }}>
-                    {item.label}
-                </p>
-                {item.note && <p style={{ margin: '4px 0 0', fontSize: 10.5, color: COLORS.faint }}>{item.note}</p>}
+            <div key={item.label} style={{ backgroundColor: '#FFFFFF', border: `1px solid ${C.line}`, borderRadius: 10, padding: '12px 14px' }}>
+                <p style={{ margin: 0, fontSize: 22, fontWeight: 800, color: C.ink }}>{item.value}</p>
+                <p style={{ margin: '4px 0 0', fontSize: 11.5, color: C.muted }}>{item.label}</p>
             </div>
         ))}
     </div>
 );
 
+const Divider = () => <div style={{ height: 1, backgroundColor: C.line, margin: '14px 0' }} />;
+
 // ---------------------------------------------------------------------------
 // 01 - Cover
 // ---------------------------------------------------------------------------
 
-// A cover KPI broken out per brand. On a comparison board a single headline figure
-// belongs to the lead brand only, which reads as the whole board's number when it
-// sits under a "A vs B vs C" title - so each brand gets its own row and bar, with
-// the set total alongside the label.
-const ComparisonTile = ({ label, total, rows, background, diverging = false }) => {
-    const max = Math.max(1, ...rows.map((row) => Math.abs(row.value)));
+const CoverSlide = ({ model, logo, index, total }) => {
+    const { tone, groups, period, copy, brand } = model;
+    const dominant = tone.dominant;
+    const brandSize = brand.length > 30 ? 40 : brand.length > 20 ? 48 : 58;
 
     return (
-        <div style={{ backgroundColor: background, borderRadius: 14, padding: '18px 20px', boxSizing: 'border-box' }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 14 }}>
-                <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 1.1, textTransform: 'uppercase', color: COLORS.muted }}>
-                    {label}
-                </span>
-                {total && (
-                    <span style={{ fontFamily: FONT_HEAD, fontSize: 15, fontWeight: 700, color: COLORS.ink }}>
-                        {total}
-                    </span>
-                )}
+        <Slide footer={model.footer} index={index} total={total} padded={false}>
+            <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 18, backgroundColor: C.green }} />
+            <div style={{ position: 'absolute', right: -170, top: -250, width: 600, height: 600, borderRadius: 600, backgroundColor: C.greenSoft }} />
+
+            <div style={{ position: 'absolute', left: 64, top: 30 }}>
+                <Logo logo={logo} height={48} />
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-                {rows.map((row) => (
-                    <div key={row.name} style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                        <Swatch color={row.color} size={7} />
-                        <span
-                            style={{
-                                flex: 1,
-                                minWidth: 0,
-                                fontSize: 11,
-                                lineHeight: 1.5,
-                                color: COLORS.inkSoft,
-                                whiteSpace: 'nowrap',
-                            }}
-                        >
-                            {clampText(row.name, BRAND_ROW_CHARS)}
+            <div style={{ position: 'absolute', left: 64, top: 130, width: 700 }}>
+                <h1 style={{ margin: 0, fontSize: brandSize, lineHeight: 1.05, fontWeight: 800, color: C.ink, letterSpacing: -1 }}>
+                    {clampText(brand, 44)}
+                </h1>
+                <p style={{ margin: '10px 0 0', fontSize: 40, lineHeight: 1.1, fontWeight: 800, color: C.ink, letterSpacing: -0.6 }}>
+                    Sentiment Intelligence
+                </p>
+                <p style={{ margin: '14px 0 0', fontSize: 15, fontWeight: 700, color: C.muted }}>
+                    {period.label}  ·  {plural(period.days, 'day')}
+                    {model.isComparison ? `  ·  vs ${model.brands.slice(1).map((b) => clampText(b, 18)).join(', ')}` : ''}
+                </p>
+            </div>
+
+            <div style={{ position: 'absolute', left: 64, top: 346, width: 700 }}>
+                <Card style={{ padding: '18px 22px', minHeight: 112 }}>
+                    <CardLabel color={C.green} style={{ marginBottom: 10, fontSize: 13 }}>Executive verdict</CardLabel>
+                    <p style={{ margin: 0, fontSize: 14.5, lineHeight: 1.55, color: C.inkSoft }}>{copy.verdict}</p>
+                </Card>
+            </div>
+
+            <div style={{ position: 'absolute', left: 64, top: 488, width: 700, ...grid('1fr 1fr 1fr', 16) }}>
+                <KpiTile
+                    value={formatFull(tone.total)}
+                    label="Screened mentions"
+                    note={`${groups.news.items} online news / ${groups.social.items} social`}
+                    color={C.green}
+                />
+                <KpiTile
+                    value={`${tone.pct.positive.toFixed(1)}%`}
+                    label="Positive tone"
+                    note={tone.hasCounts ? `${tone.positive} of ${tone.base} scored items` : 'From average score'}
+                    color={C.blue}
+                />
+                <KpiTile
+                    value={signed1(tone.net)}
+                    label="Net tone (pp)"
+                    note="Positive minus negative share"
+                    color={C.orange}
+                    valueColor={C.brown}
+                />
+            </div>
+
+            <div style={{ position: 'absolute', left: 820, top: 150, width: 380, height: 380, borderRadius: 380, backgroundColor: '#EAF5F0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <Ring
+                    size={330}
+                    thickness={16}
+                    track={C.greenTrack}
+                    max={100}
+                    segments={[{ value: tone.pct[dominant], color: TONE_COLORS[dominant] }]}
+                >
+                    <div style={{ width: 280, height: 280, borderRadius: 280, backgroundColor: C.surface, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                        <span style={{ fontSize: 58, fontWeight: 800, color: C.ink, letterSpacing: -1.5 }}>{tone.pct[dominant].toFixed(1)}%</span>
+                        <span style={{ marginTop: 8, fontSize: 14, fontWeight: 800, letterSpacing: 0.4, textTransform: 'uppercase', color: C.green }}>
+                            {TONE_LABEL[dominant]} coverage
                         </span>
-
-                        {diverging ? (
-                            <DivergingBar value={row.value} max={max} width={BRAND_ROW_BAR} />
-                        ) : (
-                            <div style={{ width: BRAND_ROW_BAR, height: 7, borderRadius: 7, backgroundColor: 'rgba(16,25,40,0.07)', overflow: 'hidden', flexShrink: 0 }}>
-                                <div style={{ width: `${(Math.abs(row.value) / max) * 100}%`, height: '100%', borderRadius: 7, backgroundColor: row.color }} />
-                            </div>
-                        )}
-
-                        <span
-                            style={{
-                                width: 58,
-                                flexShrink: 0,
-                                textAlign: 'right',
-                                fontFamily: FONT_HEAD,
-                                fontSize: 13,
-                                fontWeight: 700,
-                                color: row.valueColor || COLORS.ink,
-                            }}
-                        >
-                            {row.display}
+                        <span style={{ marginTop: 10, fontSize: 13, color: C.muted }}>
+                            {tone.hasCounts ? `${tone[dominant]} of ${tone.base} scored items` : 'Derived from average score'}
                         </span>
                     </div>
-                ))}
+                </Ring>
             </div>
-        </div>
-    );
-};
-
-// Net sentiment runs -100 to +100, so it grows out of a centre line instead of
-// filling from the left like a volume bar.
-const DivergingBar = ({ value, max, width }) => {
-    const half = width / 2;
-    const extent = Math.min(half, (Math.abs(value) / max) * half);
-    const positive = value >= 0;
-
-    return (
-        <div style={{ position: 'relative', width, height: 7, flexShrink: 0 }}>
-            <div style={{ position: 'absolute', inset: 0, borderRadius: 7, backgroundColor: 'rgba(16,25,40,0.07)' }} />
-            <div
-                style={{
-                    position: 'absolute',
-                    top: 0,
-                    height: 7,
-                    width: extent,
-                    left: positive ? half : half - extent,
-                    borderRadius: 7,
-                    backgroundColor: positive ? COLORS.positive : COLORS.negative,
-                }}
-            />
-            <div style={{ position: 'absolute', left: half - 0.5, top: -2, width: 1, height: 11, backgroundColor: 'rgba(16,25,40,0.22)' }} />
-        </div>
-    );
-};
-
-
-const CoverPage = ({ model, logo }) => {
-    const { lead, period, narrative, brands, isComparison, totals } = model;
-    // A comparison cover summarises the whole board; a single-brand cover is the brand.
-    const headline = isComparison ? totals : lead;
-
-    return (
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                {logo ? (
-                    <img src={logo} alt="" crossOrigin="anonymous" style={{ height: 52, width: 'auto', objectFit: 'contain' }} />
-                ) : (
-                    <span style={{ fontFamily: FONT_HEAD, fontSize: 26, fontWeight: 700, color: COLORS.accent }}>àRà</span>
-                )}
-                <CoverRing figures={headline} label="Mentions" />
-            </div>
-
-            <div style={{ marginTop: 34 }}>
-                <span
-                    style={{
-                        display: 'inline-block',
-                        backgroundColor: COLORS.accentSoft,
-                        color: COLORS.accent,
-                        fontFamily: FONT_HEAD,
-                        fontSize: 10,
-                        fontWeight: 700,
-                        letterSpacing: 1.4,
-                        textTransform: 'uppercase',
-                        padding: '7px 12px',
-                        borderRadius: 6,
-                    }}
-                >
-                    {model.reportType} Report
-                </span>
-
-                <h1
-                    style={{
-                        margin: '26px 0 0',
-                        fontFamily: FONT_HEAD,
-                        fontSize: model.title.length > 60 ? 34 : model.title.length > 34 ? 40 : 52,
-                        lineHeight: 1.08,
-                        fontWeight: 700,
-                        letterSpacing: -1.4,
-                        color: COLORS.ink,
-                        maxWidth: 560,
-                    }}
-                >
-                    {model.title}
-                </h1>
-
-                <p style={{ margin: '14px 0 0', fontSize: 17, color: COLORS.muted, fontFamily: FONT_HEAD, fontWeight: 400 }}>
-                    {model.isComparison
-                        ? 'Head-to-head competitive sentiment intelligence'
-                        : 'Brand sentiment and conversation intelligence'}
-                </p>
-
-                <p style={{ margin: '22px 0 0', fontSize: 11, fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase', color: COLORS.inkSoft }}>
-                    {period.start ? `${formatDateShort(period.start)} – ${formatDate(period.end)}` : 'Full monitored period'}
-                    <span style={{ color: COLORS.faint, fontWeight: 400 }}>{'   ·   '}{period.days} day window</span>
-                </p>
-            </div>
-
-            <div style={{ marginTop: 36, ...grid('1fr 1fr', 16) }}>
-                {isComparison ? (
-                    <>
-                        <ComparisonTile
-                            label="Mentions"
-                            total={formatFull(totals.mentions)}
-                            background={COLORS.infoSoft}
-                            rows={brands.map((brand) => ({
-                                name: brand.name,
-                                color: brand.color,
-                                value: brand.mentions,
-                                display: formatFull(brand.mentions),
-                            }))}
-                        />
-                        <ComparisonTile
-                            label="Potential reach"
-                            total={formatCompact(totals.reach)}
-                            background={COLORS.violetSoft}
-                            rows={brands.map((brand) => ({
-                                name: brand.name,
-                                color: brand.color,
-                                value: brand.reach,
-                                display: formatCompact(brand.reach),
-                            }))}
-                        />
-                        <ComparisonTile
-                            label="Engagements"
-                            total={formatCompact(totals.engagement)}
-                            background={COLORS.positiveSoft}
-                            rows={brands.map((brand) => ({
-                                name: brand.name,
-                                color: brand.color,
-                                value: brand.engagement,
-                                display: formatCompact(brand.engagement),
-                            }))}
-                        />
-                        <ComparisonTile
-                            label="Net sentiment"
-                            background={COLORS.accentSoft}
-                            diverging
-                            rows={brands.map((brand) => ({
-                                name: brand.name,
-                                color: brand.color,
-                                value: brand.netSentiment,
-                                display: `${brand.netSentiment > 0 ? '+' : ''}${brand.netSentiment}`,
-                                valueColor: brand.netSentiment > 0 ? COLORS.positive : brand.netSentiment < 0 ? COLORS.negative : COLORS.muted,
-                            }))}
-                        />
-                    </>
-                ) : (
-                    <>
-                        <StatTile
-                            value={formatFull(lead.mentions)}
-                            label="Mentions"
-                            note={`${formatFull(lead.scoredCount)} classified`}
-                            background={COLORS.infoSoft}
-                            noteColor={COLORS.info}
-                        />
-                        <StatTile
-                            value={formatCompact(lead.reach)}
-                            label="Potential reach"
-                            note={`${lead.amplification >= 10 ? formatCompact(lead.amplification) : lead.amplification.toFixed(1)}× per mention`}
-                            background={COLORS.violetSoft}
-                            noteColor={COLORS.violet}
-                        />
-                        <StatTile
-                            value={formatCompact(lead.engagement)}
-                            label="Engagements"
-                            note={`${lead.engagementRate.toFixed(2)}% rate`}
-                            background={COLORS.positiveSoft}
-                            noteColor={COLORS.positive}
-                        />
-                        <StatTile
-                            value={`${lead.netSentiment > 0 ? '+' : ''}${lead.netSentiment}`}
-                            label="Net sentiment"
-                            note={lead.netSentiment > 0 ? 'Positive lead' : lead.netSentiment < 0 ? 'Negative lead' : 'Balanced'}
-                            background={COLORS.accentSoft}
-                            noteColor={COLORS.accent}
-                            valueColor={lead.netSentiment > 0 ? COLORS.positive : lead.netSentiment < 0 ? COLORS.negative : COLORS.ink}
-                        />
-                    </>
-                )}
-            </div>
-
-            <div style={{ marginTop: 'auto', paddingTop: 24, paddingBottom: 16 }}>
-                <Callout eyebrow="Executive signal" headline={narrative.verdict} body={narrative.executive} tone="dark" />
-            </div>
-        </div>
-    );
-};
-
-// Three nested arcs sized by positive / neutral / negative share - the cover's only
-// piece of ornament, and it still carries the headline number.
-const CoverRing = ({ figures, label }) => {
-    const size = 190;
-    const rings = [
-        { radius: 82, width: 9, color: COLORS.violet, fraction: Math.min(1, figures.mentions > 0 ? 0.9 : 0) },
-        { radius: 68, width: 9, color: COLORS.info, fraction: (figures.positive + figures.neutral) / 100 },
-        { radius: 54, width: 9, color: COLORS.accent, fraction: figures.positive / 100 },
-    ];
-
-    return (
-        <div style={{ position: 'relative', width: size, height: size }}>
-            <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-                <g transform={`rotate(135 ${size / 2} ${size / 2})`}>
-                {rings.map((ring, index) => {
-                    const circumference = 2 * Math.PI * ring.radius;
-                    const dash = circumference * 0.75 * ring.fraction;
-                    return (
-                        <circle
-                            key={index}
-                            cx={size / 2}
-                            cy={size / 2}
-                            r={ring.radius}
-                            fill="none"
-                            stroke={ring.color}
-                            strokeWidth={ring.width}
-                            strokeLinecap="round"
-                            strokeDasharray={`${dash} ${circumference}`}
-                        />
-                    );
-                })}
-                </g>
-            </svg>
-            <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                <span style={{ fontFamily: FONT_HEAD, fontSize: 26, fontWeight: 700, color: COLORS.ink, letterSpacing: -0.6 }}>
-                    {formatCompact(figures.mentions)}
-                </span>
-                <span style={{ fontSize: 8.5, fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase', color: COLORS.muted, marginTop: 4 }}>
-                    {label}
-                </span>
-            </div>
-        </div>
+        </Slide>
     );
 };
 
 // ---------------------------------------------------------------------------
-// 02 - Sentiment pulse
+// 02 - Executive brief
 // ---------------------------------------------------------------------------
 
-const PulsePage = ({ model }) => {
-    const { lead } = model;
-    const share = (pct) => Math.round((pct / 100) * lead.mentions);
-
-    const tiles = [
-        { key: 'positive', pct: lead.positive, background: COLORS.positiveSoft, color: COLORS.positive },
-        { key: 'neutral', pct: lead.neutral, background: COLORS.neutralSoft, color: COLORS.muted },
-        { key: 'negative', pct: lead.negative, background: COLORS.negativeSoft, color: COLORS.negative },
+const ExecutiveBriefSlide = ({ model, logo, index, total }) => {
+    const { tone, groups, copy, trend, themes, geography } = model;
+    const watch = [
+        { label: 'Leading theme', value: themes.rows[0] ? `${clampText(themes.rows[0].label, 22)} · ${themes.rows[0].items}` : '—', color: C.green },
+        { label: 'Negative items', value: count(tone.negative), color: C.red },
+        { label: `Busiest ${trend.granularity || 'period'}`, value: trend.peak ? `${trend.peak.label} · ${trend.peak.total}` : '—', color: C.blue },
+        { label: 'Scored / country-tagged', value: `${pct1(tone.scored, tone.total)} / ${pct1(geography.tagged, geography.total)}`, color: C.purple },
     ];
 
     return (
-        <>
-            <SectionTitle
-                eyebrow="01 / Sentiment pulse"
-                title="How the conversation feels"
-                subtitle={`Classification across ${formatFull(lead.mentions)} mentions for ${lead.name} — based on ${lead.basis}.`}
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Executive brief"
+                title={copy.titles.brief}
+                subtitle={`Platform-coded coverage across ${plural(tone.total, 'item')}, ${model.period.label}. Labels describe coverage, not stakeholder opinion.`}
             />
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 30 }}>
-                <Donut
-                    size={210}
-                    thickness={26}
-                    segments={[
-                        { value: lead.positive, color: TONE_COLORS.positive },
-                        { value: lead.neutral, color: TONE_COLORS.neutral },
-                        { value: lead.negative, color: TONE_COLORS.negative },
-                    ]}
-                    centerValue={`${lead.netSentiment > 0 ? '+' : ''}${lead.netSentiment}`}
-                    centerLabel="Net sentiment"
-                    centerValueColor={lead.netSentiment > 0 ? COLORS.positive : lead.netSentiment < 0 ? COLORS.negative : COLORS.ink}
+            <Card background={C.greenSoft} border="#CBE5DA" style={{ padding: '16px 22px', flexShrink: 0 }}>
+                <CardLabel color={C.green} style={{ marginBottom: 6 }}>Executive verdict</CardLabel>
+                <p style={{ margin: 0, fontSize: 24, fontWeight: 800, color: C.ink }}>{copy.briefVerdict.headline}</p>
+                <p style={{ margin: '6px 0 0', fontSize: 14.5, lineHeight: 1.5, color: C.inkSoft }}>{copy.briefVerdict.body}</p>
+            </Card>
+
+            <div style={{ marginTop: 14, ...grid('repeat(4, 1fr)', 16), flexShrink: 0 }}>
+                <KpiTile value={formatFull(tone.total)} label="Total mentions" note={`${groups.news.items} online news / ${groups.social.items} social`} color={C.green} />
+                <KpiTile value={count(tone.positive)} label="Positive" note={`${tone.pct.positive.toFixed(1)}% ${tone.hasCounts ? 'of scored items' : 'from average score'}`} color={C.blue} />
+                <KpiTile value={count(tone.neutral)} label="Neutral" note={`${tone.pct.neutral.toFixed(1)}% ${tone.hasCounts ? 'of scored items' : 'from average score'}`} color={C.purple} />
+                <KpiTile
+                    value={count(tone.negative)}
+                    label="Negative"
+                    note={tone.negative === 0 ? 'No negative items recorded' : `${tone.pct.negative.toFixed(1)}% ${tone.hasCounts ? 'of scored items' : 'from average score'}`}
+                    color={C.red}
                 />
-
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    {tiles.map((tile) => (
-                        <div key={tile.key} style={{ backgroundColor: tile.background, borderRadius: 12, padding: '16px 20px' }}>
-                            <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 27, fontWeight: 700, color: COLORS.ink, letterSpacing: -0.5 }}>
-                                {tile.pct}%
-                            </p>
-                            <p style={{ margin: '8px 0 0', fontSize: 9.5, fontWeight: 700, letterSpacing: 1.1, textTransform: 'uppercase', color: COLORS.muted }}>
-                                {TONE_LABEL[tile.key]}
-                            </p>
-                            <p style={{ margin: '3px 0 0', fontSize: 11, fontWeight: 700, color: tile.color }}>
-                                {formatFull(share(tile.pct))} mentions
-                            </p>
-                        </div>
-                    ))}
-                </div>
             </div>
 
-            <div style={{ marginTop: 38 }}>
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-                    <BlockLabel style={{ marginBottom: 0 }}>Sentiment by channel</BlockLabel>
-                    <LegendRow
-                        items={[
-                            { label: 'Positive', color: TONE_COLORS.positive },
-                            { label: 'Neutral', color: TONE_COLORS.neutral },
-                            { label: 'Negative', color: TONE_COLORS.negative },
-                        ]}
-                    />
-                </div>
-
-                <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 18 }}>
-                    {lead.channels.map((channel) => (
-                        <div key={channel.label} style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                            <div style={{ width: 120, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <Swatch color={channel.color} />
-                                <div>
-                                    <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 12.5, fontWeight: 600, color: COLORS.ink }}>{channel.label}</p>
-                                    <p style={{ margin: '2px 0 0', fontSize: 10, color: COLORS.faint }}>{formatFull(channel.mentions)} mentions</p>
+            <div style={{ marginTop: 14, flex: 1, minHeight: 0, ...grid('1.25fr 1fr', 16) }}>
+                <Card>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                        <CardLabel color={C.green}>Tone by source group</CardLabel>
+                        <Legend items={TONES.map((t) => ({ label: TONE_LABEL[t], color: TONE_COLORS[t] }))} />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                        {[groups.news, groups.social].map((group) => (
+                            <div key={group.key}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 7 }}>
+                                    <span style={{ fontSize: 14, fontWeight: 700 }}>{group.label}  <span style={{ color: C.muted, fontWeight: 400 }}>/ {plural(group.items, 'item')}</span></span>
+                                    <span style={{ fontSize: 13, fontWeight: 800 }}>{group.tones.positive} / {group.tones.neutral} / {group.tones.negative}</span>
                                 </div>
+                                <StackedBar segments={toneSegments(group.tones)} />
                             </div>
-                            <div style={{ flex: 1 }}>
-                                <SentimentStack positive={channel.positive} neutral={channel.neutral} negative={channel.negative} height={20} />
+                        ))}
+                    </div>
+                </Card>
+                <Card>
+                    <CardLabel color={C.blue}>Watch list</CardLabel>
+                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                        {watch.map((row, i) => (
+                            <div key={row.label} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` }}>
+                                <Swatch color={row.color} size={8} />
+                                <span style={{ flex: 1, fontSize: 13, color: C.inkSoft }}>{row.label}</span>
+                                <span style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>{row.value}</span>
                             </div>
-                            <div style={{ width: 92, flexShrink: 0, textAlign: 'right' }}>
-                                <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 12, fontWeight: 700, color: COLORS.ink }}>
-                                    {channel.positive}/{channel.neutral}/{channel.negative}
-                                </p>
-                            </div>
-                        </div>
-                    ))}
-                </div>
+                        ))}
+                    </div>
+                </Card>
             </div>
 
-            {model.isComparison && (
-                <div style={{ marginTop: 34 }}>
-                    <BlockLabel>Net sentiment across the compared set</BlockLabel>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                        {[...model.brands].sort((a, b) => b.netSentiment - a.netSentiment).map((brand) => (
-                            <div key={brand.name} style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                                <div style={{ width: 130, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-                                    <Swatch color={brand.color} />
-                                    <span style={{ fontFamily: FONT_HEAD, fontSize: 12.5, fontWeight: 600, color: COLORS.ink }}>{brand.name}</span>
-                                </div>
-                                <div style={{ flex: 1 }}>
-                                    <SentimentStack positive={brand.positive} neutral={brand.neutral} negative={brand.negative} height={18} />
-                                </div>
-                                <div style={{ width: 60, textAlign: 'right', flexShrink: 0 }}>
-                                    <span
-                                        style={{
-                                            fontFamily: FONT_HEAD,
-                                            fontSize: 13,
-                                            fontWeight: 700,
-                                            color: brand.netSentiment > 0 ? COLORS.positive : brand.netSentiment < 0 ? COLORS.negative : COLORS.muted,
-                                        }}
-                                    >
-                                        {brand.netSentiment > 0 ? '+' : ''}{brand.netSentiment}
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// 03 - Coverage tone
+// ---------------------------------------------------------------------------
+
+const CoverageToneSlide = ({ model, logo, index, total }) => {
+    const { tone, groups, copy } = model;
+    const rows = [
+        ...TONES.map((t) => ({ key: t, label: TONE_LABEL[t], color: TONE_COLORS[t], value: tone[t], pct: tone.pct[t] })),
+        ...(tone.unscored > 0 && tone.hasCounts ? [{ key: 'unscored', label: 'Not scored', color: C.faint, value: tone.unscored, pct: null }] : []),
+    ];
+    const groupMax = Math.max(1, tone.total);
+
+    return (
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Coverage tone"
+                title={copy.titles.tone}
+                subtitle={`${plural(tone.total, 'matched item')} form the base for the tone and channel charts.`}
+            />
+
+            <div style={{ flex: 1, minHeight: 0, ...grid('1fr 1fr', 20) }}>
+                <Card style={{ display: 'flex', flexDirection: 'column' }}>
+                    <CardLabel>Sentiment mix</CardLabel>
+                    <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 34 }}>
+                        <Ring
+                            size={220}
+                            thickness={24}
+                            segments={tone.hasCounts ? toneSegments(tone) : TONES.map((t) => ({ value: tone.pct[t], color: TONE_COLORS[t] }))}
+                        >
+                            <span style={{ fontSize: 44, fontWeight: 800, color: C.ink, lineHeight: 1 }}>{tone.hasCounts ? tone.total : '—'}</span>
+                            <span style={{ marginTop: 6, fontSize: 11.5, fontWeight: 800, letterSpacing: 0.4, color: C.muted }}>CODED ITEMS</span>
+                        </Ring>
+                        <div style={{ flex: 1 }}>
+                            {rows.map((row, i) => (
+                                <div key={row.key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '13px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` }}>
+                                    <Swatch color={row.color} size={11} />
+                                    <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700, color: C.ink }}>{row.label}</span>
+                                    <span style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>
+                                        {count(row.value)}{row.pct === null ? '' : `  /  ${row.pct.toFixed(1)}%`}
                                     </span>
                                 </div>
+                            ))}
+                        </div>
+                    </div>
+                </Card>
+
+                <Card style={{ display: 'flex', flexDirection: 'column' }}>
+                    <CardLabel>News vs social mentions</CardLabel>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+                        {[groups.news, groups.social].map((group) => (
+                            <BarRow
+                                key={group.key}
+                                label={group.label}
+                                value={group.items}
+                                max={groupMax}
+                                color={group.color}
+                                valueText={`${group.items}  /  ${pct1(group.items, tone.total)}`}
+                                labelSize={15}
+                            />
+                        ))}
+                    </div>
+                    <Divider />
+                    <CardLabel color={C.green} style={{ marginBottom: 6 }}>Net sentiment</CardLabel>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 28 }}>
+                        <span style={{ fontSize: 40, fontWeight: 800, color: C.ink, whiteSpace: 'nowrap' }}>{signed1(tone.net)} pp</span>
+                        <span style={{ fontSize: 13, lineHeight: 1.5, color: C.muted }}>
+                            Positive share {tone.pct.positive.toFixed(1)}% minus negative share {tone.pct.negative.toFixed(1)}%. Tone of monitored coverage.
+                        </span>
+                    </div>
+                    <Divider />
+                    <CardLabel color={C.green} style={{ marginBottom: 10 }}>Net tone by source group</CardLabel>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        {[groups.news, groups.social].map((group) => {
+                            const net = share(group.tones.positive, group.tones.scored) - share(group.tones.negative, group.tones.scored);
+                            return (
+                                <div key={group.key} style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                                    <span style={{ width: 120, fontSize: 14, fontWeight: 700 }}>{group.label}</span>
+                                    <DivergingBar value={net} width={260} height={12} />
+                                    <span style={{ flex: 1, textAlign: 'right', fontSize: 14, fontWeight: 800 }}>
+                                        {group.tones.scored ? `${signed1(net)} pp` : '—'}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </Card>
+            </div>
+
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.tone}</Takeaway></div>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// 04 - Coverage & channels
+// ---------------------------------------------------------------------------
+
+const ChannelsSlide = ({ model, logo, index, total }) => {
+    const { channels, copy } = model;
+    const active = channels.filter((c) => c.items > 0);
+    const missing = channels.filter((c) => c.items === 0).map((c) => c.label);
+    const columns = [
+        { label: 'Channel', flex: 1 },
+        { label: 'Items', width: 64, align: 'right' },
+        { label: 'Views', width: 86, align: 'right' },
+        { label: 'Likes', width: 70, align: 'right' },
+        { label: 'Comments', width: 90, align: 'right' },
+        { label: 'Per 1K views', width: 104, align: 'right' },
+    ];
+
+    return (
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Coverage & channels"
+                title={copy.titles.channels}
+                subtitle="Tone, visibility and recorded engagement, shown separately by channel."
+            />
+
+            <div style={{ flex: 1, minHeight: 0, ...grid('1fr 1.15fr', 20) }}>
+                <Card>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                        <CardLabel>Positive / neutral / negative</CardLabel>
+                        <Legend items={TONES.map((t) => ({ label: TONE_LABEL[t], color: TONE_COLORS[t] }))} style={{ gap: '4px 14px' }} />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+                        {channels.map((channel) => (
+                            <div key={channel.type}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                                    <span style={{ fontSize: 15, fontWeight: 700 }}>{channel.label}  /  {plural(channel.items, 'item')}</span>
+                                    <span style={{ fontSize: 13, fontWeight: 800, color: channel.items ? C.ink : C.muted }}>
+                                        {channel.items
+                                            ? `${channel.tones.positive} / ${channel.tones.neutral} / ${channel.tones.negative}${channel.tones.unscored ? `  · ${channel.tones.unscored} unscored` : ''}`
+                                            : 'No matched items'}
+                                    </span>
+                                </div>
+                                {channel.items > 0 && <StackedBar segments={toneSegments(channel.tones)} />}
                             </div>
                         ))}
                     </div>
-                </div>
-            )}
+                </Card>
 
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <FootNote>
-                    Net sentiment is the positive share minus the negative share, on a −100 to +100 scale. Channel splits are
-                    read left to right as positive / neutral / negative.
-                </FootNote>
-            </div>
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 03 - Conversation movement
-// ---------------------------------------------------------------------------
-
-const MovementPage = ({ model }) => {
-    const { timeline, narrative } = model;
-    const axis = timeline.days.length > 0
-        ? [
-            formatDateShort(timeline.days[0]),
-            timeline.days.length > 2 ? formatDateShort(timeline.days[Math.floor(timeline.days.length / 2)]) : '',
-            formatDateShort(timeline.days[timeline.days.length - 1]),
-        ].filter(Boolean)
-        : [];
-
-    return (
-        <>
-            <SectionTitle
-                eyebrow="02 / Conversation movement"
-                title="When attention moved"
-                subtitle="Daily mention volume with peak attribution"
-            />
-
-            {timeline.series.length > 1 && (
-                <LegendRow
-                    style={{ marginBottom: 14 }}
-                    items={timeline.series.map((s) => ({ label: s.name, color: s.color }))}
-                />
-            )}
-
-            <TrendChart series={timeline.series} labels={timeline.days} width={CONTENT_WIDTH} height={250} markers={timeline.markers} />
-            <AxisLabels items={axis} width={CONTENT_WIDTH} />
-
-            <div style={{ marginTop: 40, ...grid(`repeat(${Math.max(1, timeline.peaks.length)}, 1fr)`, 14) }}>
-                {timeline.peaks.map((peak) => (
-                    <div key={peak.day} style={{ backgroundColor: COLORS.surface, borderRadius: 12, padding: '18px 18px 20px' }}>
-                        <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 10, fontWeight: 700, letterSpacing: 1.1, color: peak.color }}>
-                            {peak.label}
-                        </p>
-                        <p
-                            style={{
-                                margin: '12px 0 0',
-                                fontFamily: FONT_HEAD,
-                                fontSize: 13,
-                                fontWeight: 600,
-                                lineHeight: 1.35,
-                                color: COLORS.ink,
-                                // Three lines at this size and column width; the string is
-                                // trimmed to fit rather than clipped by the box.
-                                minHeight: 53,
-                            }}
-                        >
-                            {clampText(peak.headline, PEAK_HEADLINE_CHARS)}
-                        </p>
-                        <p style={{ margin: '12px 0 0', fontSize: 11, color: COLORS.muted }}>
-                            {formatFull(peak.value)} mentions{peak.channel ? ` · ${peak.channel}` : ''}
-                        </p>
-                    </div>
-                ))}
-            </div>
-
-            <div style={{ marginTop: 34 }}>
-                <BlockLabel>Period at a glance</BlockLabel>
-                <StatStrip
-                    items={[
-                        { value: formatFull(Math.round(timeline.stats.averagePerDay)), label: 'Mentions per day', note: 'Daily average' },
-                        { value: String(timeline.stats.activeDays), label: 'Days with coverage' },
-                        { value: formatFull(timeline.stats.busiest.value), label: 'Busiest day', note: timeline.stats.busiest.label, color: COLORS.positive },
-                        { value: formatFull(timeline.stats.quietest.value), label: 'Quietest day', note: timeline.stats.quietest.label, color: COLORS.faint },
-                    ]}
-                />
-            </div>
-
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <FootNote>{narrative.peakLine}</FootNote>
-            </div>
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 04 - Channel performance
-// ---------------------------------------------------------------------------
-
-const ChannelPage = ({ model }) => {
-    const { lead, narrative } = model;
-    const maxMentions = Math.max(1, ...lead.channels.map((c) => c.mentions));
-
-    return (
-        <>
-            <SectionTitle
-                eyebrow="03 / Channel performance"
-                title="Volume, reach and engagement"
-                subtitle={`Cross-channel monitoring view for ${lead.name}`}
-            />
-
-            <TableHead
-                columns={[
-                    { label: 'Channel', width: 128 },
-                    { label: 'Share of volume', flex: 1 },
-                    { label: 'Mentions', width: 86, align: 'right' },
-                    { label: 'Reach', width: 78, align: 'right' },
-                    { label: 'Eng.', width: 68, align: 'right' },
-                ]}
-            />
-
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                {lead.channels.map((channel) => (
-                    <div
-                        key={channel.label}
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            padding: '16px 0',
-                            borderBottom: `1px solid ${COLORS.hairline}`,
-                        }}
-                    >
-                        <div style={{ width: 128, display: 'flex', alignItems: 'center', gap: 9 }}>
-                            <Swatch color={channel.color} size={11} />
-                            <span style={{ fontFamily: FONT_HEAD, fontSize: 13, fontWeight: 600, color: COLORS.ink }}>{channel.label}</span>
-                        </div>
-                        <div style={{ flex: 1, paddingRight: 20 }}>
-                            <div style={{ height: 16, borderRadius: 16, backgroundColor: COLORS.surface, overflow: 'hidden' }}>
-                                <div style={{ width: `${(channel.mentions / maxMentions) * 100}%`, height: '100%', borderRadius: 16, backgroundColor: channel.color }} />
-                            </div>
-                        </div>
-                        <div style={{ width: 86, textAlign: 'right' }}>
-                            <span style={{ fontFamily: FONT_HEAD, fontSize: 13, fontWeight: 700, color: COLORS.ink }}>{formatFull(channel.mentions)}</span>
-                        </div>
-                        <div style={{ width: 78, textAlign: 'right' }}>
-                            <span style={{ fontSize: 12, color: COLORS.muted }}>{formatCompact(channel.reach)}</span>
-                        </div>
-                        <div style={{ width: 68, textAlign: 'right' }}>
-                            <span style={{ fontFamily: FONT_HEAD, fontSize: 12.5, fontWeight: 700, color: COLORS.ink }}>{formatCompact(channel.engagement)}</span>
-                        </div>
-                    </div>
-                ))}
-            </div>
-
-            {model.isComparison && (
-                <div style={{ marginTop: 34 }}>
-                    <BlockLabel>Brand comparison</BlockLabel>
-                    <TableHead
-                        columns={[
-                            { label: 'Brand', width: 128 },
-                            { label: 'Share of voice', flex: 1 },
-                            { label: 'Mentions', width: 86, align: 'right' },
-                            { label: 'Reach', width: 78, align: 'right' },
-                            { label: 'Eng.', width: 68, align: 'right' },
-                        ]}
-                    />
-                    {model.brands.map((brand) => (
-                        <div key={brand.name} style={{ display: 'flex', alignItems: 'center', padding: '15px 0', borderBottom: `1px solid ${COLORS.hairline}` }}>
-                            <div style={{ width: 128, display: 'flex', alignItems: 'center', gap: 9 }}>
-                                <Swatch color={brand.color} size={11} />
-                                <span style={{ fontFamily: FONT_HEAD, fontSize: 13, fontWeight: 600, color: COLORS.ink }}>{brand.name}</span>
-                            </div>
-                            <div style={{ flex: 1, paddingRight: 20, display: 'flex', alignItems: 'center', gap: 10 }}>
-                                <div style={{ flex: 1, height: 14, borderRadius: 14, backgroundColor: COLORS.surface, overflow: 'hidden' }}>
-                                    <div style={{ width: `${brand.shareOfVoice}%`, height: '100%', borderRadius: 14, backgroundColor: brand.color }} />
+                <Card>
+                    <CardLabel>Recorded visibility and actions</CardLabel>
+                    <TableHead columns={columns} />
+                    {active.map((channel) => {
+                        const actions = channel.likes + channel.comments;
+                        const noActions = channel.type === 'News' && actions === 0;
+                        return (
+                            <div key={channel.type} style={{ display: 'flex', alignItems: 'center', padding: '13px 0', borderBottom: `1px solid ${C.line}` }}>
+                                <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 9 }}>
+                                    <Swatch color={channel.color} size={10} />
+                                    <span style={{ fontSize: 14, fontWeight: 700 }}>{channel.label}</span>
                                 </div>
-                                <span style={{ fontSize: 11, fontWeight: 700, color: COLORS.muted, width: 40, textAlign: 'right' }}>
-                                    {brand.shareOfVoice.toFixed(1)}%
+                                <span style={{ width: 64, textAlign: 'right', fontSize: 14 }}>{formatFull(channel.items)}</span>
+                                <span style={{ width: 86, textAlign: 'right', fontSize: 14, fontWeight: 800 }}>{formatViews(channel.views)}</span>
+                                <span style={{ width: 70, textAlign: 'right', fontSize: 14, color: noActions ? C.faint : C.ink }}>{noActions ? '—' : formatFull(channel.likes)}</span>
+                                <span style={{ width: 90, textAlign: 'right', fontSize: 14, color: noActions ? C.faint : C.ink }}>{noActions ? '—' : formatFull(channel.comments)}</span>
+                                <span style={{ width: 104, textAlign: 'right', fontSize: 14, fontWeight: 800, color: noActions ? C.faint : C.ink }}>
+                                    {noActions || channel.views === 0 ? '—' : ((actions / channel.views) * 1000).toFixed(1)}
                                 </span>
                             </div>
-                            <div style={{ width: 86, textAlign: 'right' }}>
-                                <span style={{ fontFamily: FONT_HEAD, fontSize: 13, fontWeight: 700, color: COLORS.ink }}>{formatFull(brand.mentions)}</span>
-                            </div>
-                            <div style={{ width: 78, textAlign: 'right' }}>
-                                <span style={{ fontSize: 12, color: COLORS.muted }}>{formatCompact(brand.reach)}</span>
-                            </div>
-                            <div style={{ width: 68, textAlign: 'right' }}>
-                                <span style={{ fontFamily: FONT_HEAD, fontSize: 12.5, fontWeight: 700, color: COLORS.ink }}>{formatCompact(brand.engagement)}</span>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            )}
-
-            <div style={{ marginTop: 34 }}>
-                <BlockLabel>Channel efficiency</BlockLabel>
-                <StatStrip
-                    items={lead.channels.slice(0, 4).map((channel) => ({
-                        value: channel.reach > 0 ? `${((channel.engagement / channel.reach) * 100).toFixed(2)}%` : '—',
-                        label: `${channel.label} eng. rate`,
-                        note: `${formatCompact(channel.engagement)} on ${formatCompact(channel.reach)} reach`,
-                        color: channel.color,
-                    }))}
-                />
+                        );
+                    })}
+                    {active.length === 0 && <p style={{ margin: '14px 0 0', fontSize: 13, color: C.muted }}>No matched items on any channel.</p>}
+                    <p style={{ margin: '12px 0 0', fontSize: 11.5, lineHeight: 1.5, color: C.muted }}>
+                        Per 1K views = (likes + comments) ÷ views × 1,000. News sites expose no likes or comments.
+                    </p>
+                    <div style={{ marginTop: 16 }}>
+                        <MiniStats
+                            items={[
+                                { label: 'Recorded views, all channels', value: formatViews(model.method.views) },
+                                { label: 'Likes + comments', value: formatFull(model.method.actions) },
+                                { label: 'Items with any action', value: `${model.method.withActions} of ${model.method.retrieved}` },
+                            ]}
+                        />
+                    </div>
+                </Card>
             </div>
 
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <Callout eyebrow="Channel signal" headline={narrative.channelSignal.headline} body={narrative.channelSignal.body} tone="info" />
-            </div>
-        </>
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.channels}</Takeaway></div>
+            <SourceNote>
+                Likes + comments only; unique audience reach is unavailable.{missing.length ? ` No matched items on ${missing.join(', ')}.` : ''}
+            </SourceNote>
+        </Slide>
     );
 };
 
 // ---------------------------------------------------------------------------
-// 05 - Narrative intelligence
+// 05 - Competitive set (comparison boards only)
 // ---------------------------------------------------------------------------
 
-const NarrativePage = ({ model }) => {
-    const { themes, phrases, narrative } = model;
-    const maxMentions = Math.max(1, ...themes.map((t) => t.mentions));
+const CompetitionSlide = ({ model, logo, index, total }) => {
+    const { competitors, copy } = model;
+    const columns = [
+        { label: 'Brand', width: 230 },
+        { label: 'Share of voice', flex: 1 },
+        { label: 'Items', width: 80, align: 'right' },
+        { label: 'Positive', width: 96, align: 'right' },
+        { label: 'Negative', width: 96, align: 'right' },
+        { label: 'Net tone (pp)', width: 230, align: 'right' },
+    ];
 
     return (
-        <>
-            <SectionTitle
-                eyebrow="04 / Narrative intelligence"
-                title="What people are talking about"
-                subtitle="Themes driving the conversation, with the sentiment each one carries"
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Competitive set"
+                title={copy.titles.competition}
+                subtitle={`Every brand on the board, counted the same way over ${model.period.label}.`}
             />
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-                {themes.map((theme) => (
-                    <MeterRow
-                        key={theme.label}
-                        label={theme.label}
-                        value={theme.mentions}
-                        max={maxMentions}
-                        color={theme.color}
-                        valueText={formatFull(theme.mentions)}
-                        trailing={theme.positivePct === null ? '—' : `${theme.positivePct}% POS`}
-                        trailingColor={
-                            theme.positivePct === null ? COLORS.faint
-                                : theme.positivePct >= 55 ? COLORS.positive
-                                    : theme.positivePct >= 35 ? COLORS.accent
-                                        : COLORS.negative
-                        }
-                        labelWidth={160}
-                        barHeight={16}
-                    />
+            <Card style={{ flexShrink: 0 }}>
+                <TableHead columns={columns} />
+                {competitors.map((row, i) => (
+                    <div key={row.name} style={{ display: 'flex', alignItems: 'center', padding: '13px 0', borderBottom: i === competitors.length - 1 ? 'none' : `1px solid ${C.line}` }}>
+                        <div style={{ width: 230, display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <Swatch color={row.color} size={11} />
+                            <span style={{ fontSize: 15, fontWeight: 700 }}>{clampText(row.name, 22)}</span>
+                        </div>
+                        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 12, paddingRight: 24 }}>
+                            <div style={{ flex: 1, height: 12, borderRadius: 12, backgroundColor: C.track, overflow: 'hidden' }}>
+                                <div style={{ width: `${row.sov}%`, height: '100%', borderRadius: 12, backgroundColor: row.color }} />
+                            </div>
+                            <span style={{ width: 52, textAlign: 'right', fontSize: 14, fontWeight: 800 }}>{row.sov.toFixed(1)}%</span>
+                        </div>
+                        <span style={{ width: 80, textAlign: 'right', fontSize: 14 }}>{formatFull(row.items)}</span>
+                        <span style={{ width: 96, textAlign: 'right', fontSize: 14, fontWeight: 700 }}>{row.positivePct.toFixed(1)}%</span>
+                        <span style={{ width: 96, textAlign: 'right', fontSize: 14, fontWeight: 700 }}>{row.negativePct.toFixed(1)}%</span>
+                        <div style={{ width: 230, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14 }}>
+                            <DivergingBar value={row.net} width={130} />
+                            <span style={{ width: 56, textAlign: 'right', fontSize: 15, fontWeight: 800 }}>{signed1(row.net)}</span>
+                        </div>
+                    </div>
                 ))}
-            </div>
+            </Card>
 
-            {phrases.length > 0 && (
-                <div style={{ marginTop: 34, backgroundColor: COLORS.surface, borderRadius: 16, padding: '28px 26px' }}>
-                    <BlockLabel color={COLORS.muted}>Phrase cloud</BlockLabel>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'center', gap: '14px 22px' }}>
-                        {phrases.map((phrase) => (
-                            <span
-                                key={phrase.text}
-                                style={{
-                                    fontFamily: FONT_HEAD,
-                                    fontSize: phrase.size,
-                                    fontWeight: phrase.size > 20 ? 700 : 600,
-                                    color: phrase.color,
-                                    lineHeight: 1.2,
-                                }}
-                            >
-                                {phrase.text}
-                            </span>
+            <div style={{ marginTop: 14, flex: 1, minHeight: 0, ...grid('1fr 1fr', 20) }}>
+                <Card>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                        <CardLabel>Tone mix by brand</CardLabel>
+                        <Legend items={TONES.map((t) => ({ label: TONE_LABEL[t], color: TONE_COLORS[t] }))} style={{ gap: '4px 14px' }} />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                        {competitors.map((row) => (
+                            <div key={row.name}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: 13.5 }}>
+                                    <span style={{ fontWeight: 700 }}>{clampText(row.name, 26)}</span>
+                                    <span style={{ fontWeight: 800 }}>{row.tones.positive} / {row.tones.neutral} / {row.tones.negative}</span>
+                                </div>
+                                <StackedBar segments={toneSegments(row.tones)} height={12} />
+                            </div>
                         ))}
                     </div>
-                    <LegendRow
-                        style={{ marginTop: 22, justifyContent: 'center' }}
-                        items={[
-                            { label: 'Positive driver', color: COLORS.positive },
-                            { label: 'Contested', color: COLORS.accent },
-                            { label: 'Negative driver', color: COLORS.negative },
-                        ]}
-                    />
-                </div>
-            )}
-
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <FootNote>{narrative.narrativeSignal}</FootNote>
+                </Card>
+                <Card>
+                    <CardLabel>Recorded views and actions by brand</CardLabel>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                        {competitors.map((row) => (
+                            <BarRow
+                                key={row.name}
+                                label={clampText(row.name, 26)}
+                                value={row.views}
+                                max={Math.max(1, ...competitors.map((c) => c.views))}
+                                color={row.color}
+                                valueText={`${formatViews(row.views)} views  ·  ${plural(row.engagement, 'action')}`}
+                                labelSize={13.5}
+                            />
+                        ))}
+                    </div>
+                </Card>
             </div>
-        </>
+
+            <div style={{ marginTop: 14 }}><Takeaway>{copy.takeaways.competition}</Takeaway></div>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
     );
 };
 
@@ -763,344 +505,406 @@ const NarrativePage = ({ model }) => {
 // 06 - Geography
 // ---------------------------------------------------------------------------
 
-const GeographyPage = ({ model }) => {
-    const { regions, lead } = model;
-    const total = regions.reduce((sum, region) => sum + region.mentions, 0);
-    const maxMentions = Math.max(1, ...regions.map((r) => r.mentions));
-    const ranked = [...regions].sort((a, b) => b.score - a.score);
-    const best = ranked[0];
-    const worst = ranked[ranked.length - 1];
-    const leading = regions[0];
+const GeographySlide = ({ model, logo, index, total }) => {
+    const { geography, publishers, copy } = model;
+    const rows = [...geography.rows, { name: 'Unknown', items: geography.unknown, unknown: true }];
+    const max = Math.max(1, geography.total);
+    const geoPalette = [C.blue, C.purple, C.green, C.magenta, C.orange];
+    const taggedPct = share(geography.tagged, geography.total);
 
     return (
-        <>
-            <SectionTitle
-                eyebrow="05 / Audience intelligence"
-                title="Where the conversation sits"
-                subtitle={`Geographic distribution of ${lead.name} coverage, with the sentiment each market carries`}
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Geography & sources"
+                title={copy.titles.geography}
+                subtitle="Locations come from the data’s location fields. They do not establish publishing origin or audience location."
             />
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 34 }}>
-                <Donut
-                    size={200}
-                    thickness={24}
-                    segments={regions.map((region) => ({ value: region.mentions, color: region.color }))}
-                    centerValue={formatCompact(total)}
-                    centerLabel="Located mentions"
-                />
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16 }}>
-                    {regions.map((region) => (
-                        <MeterRow
-                            key={region.name}
-                            label={region.name}
-                            sublabel={`${formatFull(region.mentions)} mentions`}
-                            value={region.mentions}
-                            max={maxMentions}
-                            color={region.color}
-                            valueText={total > 0 ? `${Math.round((region.mentions / total) * 100)}%` : '—'}
-                            trailing={TONE_LABEL[region.tone]}
-                            trailingColor={region.color}
-                            labelWidth={112}
-                            barHeight={13}
-                        />
-                    ))}
-                </div>
-            </div>
+            <div style={{ flex: 1, minHeight: 0, ...grid('1.3fr 1.1fr 0.8fr', 18) }}>
+                <Card>
+                    <CardLabel>Country tags  /  {plural(geography.total, 'match', 'matches')}</CardLabel>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                        {rows.map((row, i) => (
+                            <BarRow
+                                key={row.name}
+                                label={row.name}
+                                value={row.items}
+                                max={max}
+                                color={row.unknown ? C.brown : geoPalette[i % geoPalette.length]}
+                                valueText={`${plural(row.items, 'item')}  /  ${pct1(row.items, geography.total)}`}
+                            />
+                        ))}
+                    </div>
+                </Card>
 
-            <div style={{ marginTop: 40 }}>
-                <BlockLabel>Market signals</BlockLabel>
-                <StatStrip
-                    items={[
-                        {
-                            value: best ? best.name : '—',
-                            label: 'Most favourable market',
-                            note: best ? `score ${best.score >= 0 ? '+' : ''}${best.score.toFixed(2)} · ${formatFull(best.mentions)} mentions` : '',
-                            color: COLORS.positive,
-                        },
-                        {
-                            value: worst ? worst.name : '—',
-                            label: 'Most critical market',
-                            note: worst ? `score ${worst.score >= 0 ? '+' : ''}${worst.score.toFixed(2)} · ${formatFull(worst.mentions)} mentions` : '',
-                            color: COLORS.negative,
-                        },
-                        {
-                            value: leading && total > 0 ? `${Math.round((leading.mentions / total) * 100)}%` : '—',
-                            label: 'Concentration',
-                            note: leading ? `in ${leading.name}` : '',
-                            color: COLORS.info,
-                        },
-                    ]}
-                />
-            </div>
-
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <FootNote>
-                    Geographic attribution is derived from news coverage, which is the only channel in the set that reliably
-                    carries a location. Social mentions are counted in the totals but not in this split.
-                </FootNote>
-            </div>
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 07 - Top content
-// ---------------------------------------------------------------------------
-
-const ContentPage = ({ model }) => {
-    const { topContent, narrative } = model;
-    const toneStyle = {
-        positive: { color: COLORS.positive, background: COLORS.positiveSoft },
-        neutral: { color: COLORS.muted, background: COLORS.neutralSoft },
-        negative: { color: COLORS.negative, background: COLORS.negativeSoft },
-    };
-
-    return (
-        <>
-            <SectionTitle
-                eyebrow="06 / Content performance"
-                title="Top-performing coverage"
-                subtitle="Cross-channel ranking by audience interaction"
-            />
-
-            <TableHead
-                columns={[
-                    { label: '#', width: 46 },
-                    { label: 'Channel + item', flex: 1 },
-                    { label: 'Reach', width: 76, align: 'right' },
-                    { label: 'Eng.', width: 68, align: 'right' },
-                    { label: 'Tone', width: 76, align: 'right' },
-                ]}
-            />
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 12 }}>
-                {topContent.map((item) => {
-                    const tone = toneStyle[item.tone] || toneStyle.neutral;
-                    return (
-                        <div
-                            key={`${item.rank}-${item.title}`}
-                            style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                backgroundColor: COLORS.surface,
-                                borderRadius: 12,
-                                padding: '14px 16px',
-                            }}
-                        >
-                            <div style={{ width: 46, flexShrink: 0 }}>
-                                <div
-                                    style={{
-                                        width: 30,
-                                        height: 30,
-                                        borderRadius: 8,
-                                        backgroundColor: tone.color,
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                    }}
-                                >
-                                    <span style={{ fontFamily: FONT_HEAD, fontSize: 13, fontWeight: 700, color: '#FFFFFF' }}>{item.rank}</span>
-                                </div>
-                            </div>
-
-                            <div style={{ flex: 1, paddingRight: 18, minWidth: 0 }}>
-                                <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 9.5, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: item.channelColor }}>
-                                    {item.channel}
-                                    {item.brand ? <span style={{ color: COLORS.faint }}>{`  ·  ${item.brand}`}</span> : null}
-                                </p>
-                                <p
-                                    style={{
-                                        margin: '6px 0 0',
-                                        fontFamily: FONT_HEAD,
-                                        fontSize: 12.5,
-                                        fontWeight: 600,
-                                        lineHeight: 1.35,
-                                        color: COLORS.ink,
-                                        // Two lines at this size and column width.
-                                        minHeight: 34,
-                                    }}
-                                >
-                                    {clampText(item.title, CONTENT_TITLE_CHARS)}
-                                </p>
-                            </div>
-
-                            <div style={{ width: 76, textAlign: 'right', flexShrink: 0 }}>
-                                <span style={{ fontFamily: FONT_HEAD, fontSize: 12.5, fontWeight: 700, color: COLORS.ink }}>{formatCompact(item.reach)}</span>
-                            </div>
-                            <div style={{ width: 68, textAlign: 'right', flexShrink: 0 }}>
-                                <span style={{ fontFamily: FONT_HEAD, fontSize: 12.5, fontWeight: 700, color: COLORS.ink }}>{formatCompact(item.engagement)}</span>
-                            </div>
-                            <div style={{ width: 76, textAlign: 'right', flexShrink: 0 }}>
-                                <span style={{ fontSize: 11, fontWeight: 700, color: tone.color }}>{TONE_LABEL[item.tone]}</span>
-                            </div>
+                <Card>
+                    <CardLabel>Top news publishers  /  {plural(publishers.base, 'article')}</CardLabel>
+                    {publishers.top.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                            {publishers.top.map((row) => (
+                                <BarRow
+                                    key={row.name}
+                                    label={clampText(row.name, 28)}
+                                    value={row.items}
+                                    max={Math.max(1, publishers.base)}
+                                    color={C.blue}
+                                    valueText={`${row.items}  /  ${pct1(row.items, publishers.base)}`}
+                                    labelSize={13.5}
+                                />
+                            ))}
                         </div>
-                    );
-                })}
+                    ) : (
+                        <p style={{ margin: 0, fontSize: 13, color: C.muted }}>No online news items in this period.</p>
+                    )}
+                    <p style={{ margin: '14px 0 0', fontSize: 12, color: C.muted }}>{plural(publishers.unique, 'unique publisher')}.</p>
+                </Card>
+
+                <Card style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                    <CardLabel style={{ alignSelf: 'flex-start' }}>Usable location data</CardLabel>
+                    <div style={{ flex: 1, display: 'flex', alignItems: 'center' }}>
+                        <Ring size={190} thickness={18} max={100} segments={[{ value: taggedPct, color: C.green }]}>
+                            <span style={{ fontSize: 36, fontWeight: 800, color: C.ink }}>{taggedPct.toFixed(1)}%</span>
+                            <span style={{ marginTop: 4, fontSize: 11.5, fontWeight: 800, color: C.green }}>{geography.tagged} OF {geography.total} MATCHES</span>
+                        </Ring>
+                    </div>
+                    <p style={{ margin: '10px 0 0', fontSize: 12, lineHeight: 1.45, color: C.muted, textAlign: 'center' }}>
+                        Unknown includes blank and regional tags.
+                    </p>
+                </Card>
             </div>
 
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <Callout eyebrow="Content signal" headline={narrative.contentSignal.headline} body={narrative.contentSignal.body} tone="positive" />
-            </div>
-        </>
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.geography}</Takeaway></div>
+            <SourceNote>
+                {geography.basis === 'news-regions'
+                    ? 'No item carried a location, so country counts use the platform’s news location roll-up.'
+                    : model.sourceLine}
+            </SourceNote>
+        </Slide>
     );
 };
 
 // ---------------------------------------------------------------------------
-// 08 - Executive action
+// 07 - Coverage trend
 // ---------------------------------------------------------------------------
 
-const ActionPage = ({ model }) => {
-    const { narrative, lead } = model;
+const TrendSlide = ({ model, logo, index, total }) => {
+    const { trend, channels, tone, copy } = model;
+    const buckets = trend.buckets;
+    const series = [
+        { name: 'Total', color: C.ink, data: buckets.map((b) => b.total) },
+        { name: 'Positive', color: TONE_COLORS.positive, data: buckets.map((b) => b.positive) },
+        { name: 'Neutral', color: TONE_COLORS.neutral, data: buckets.map((b) => b.neutral) },
+        ...(buckets.some((b) => b.negative > 0) ? [{ name: 'Negative', color: TONE_COLORS.negative, data: buckets.map((b) => b.negative) }] : []),
+    ];
+    const active = channels.filter((c) => c.items > 0);
+    const missing = channels.filter((c) => c.items === 0).map((c) => c.label);
+    const unit = trend.granularity === 'week' ? 'Weekly' : 'Daily';
+    const chartWidth = Math.round((SLIDE_WIDTH - 112 - 20) * (1.75 / 2.75)) - 46;
 
     return (
-        <>
-            <SectionTitle
-                eyebrow="07 / Executive action"
-                title={`What ${lead.name} should do next`}
-                subtitle="Prioritised actions, each tied to a figure in this report"
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Coverage trend"
+                title={copy.titles.trend}
+                subtitle={`${unit} tone and publication volume.${buckets.length ? ` The final window covers ${buckets[buckets.length - 1].label}.` : ''}`}
             />
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                {narrative.actions.map((action, index) => (
-                    <div
-                        key={action.title}
+            <div style={{ flex: 1, minHeight: 0, ...grid('1.75fr 1fr', 20) }}>
+                <Card style={{ display: 'flex', flexDirection: 'column' }}>
+                    <CardLabel>{unit} screened mentions</CardLabel>
+                    <div style={{ flex: 1, minHeight: 0 }}>
+                        <LineChart series={series} labels={buckets.map((b) => b.label)} width={chartWidth} height={300} />
+                    </div>
+                    <Legend items={series.map((s) => ({ label: s.name, color: s.color }))} style={{ marginTop: 6 }} />
+                </Card>
+
+                <Card>
+                    <CardLabel>Channel mix  /  {plural(tone.total, 'item')}</CardLabel>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        {active.map((channel) => (
+                            <BarRow
+                                key={channel.type}
+                                label={channel.label}
+                                value={channel.items}
+                                max={Math.max(1, tone.total)}
+                                color={channel.color}
+                                valueText={`${channel.items}  /  ${pct1(channel.items, tone.total)}`}
+                                labelSize={15}
+                            />
+                        ))}
+                    </div>
+                    {missing.length > 0 && (
+                        <p style={{ margin: '10px 0 0', fontSize: 12.5, lineHeight: 1.5, color: C.muted }}>No matched items on {missing.join(', ')}.</p>
+                    )}
+                    {trend.undated > 0 && (
+                        <p style={{ margin: '8px 0 0', fontSize: 12.5, color: C.muted }}>{plural(trend.undated, 'item')} carried no date and are not plotted.</p>
+                    )}
+                    {buckets.length <= 5 && (
+                        <div style={{ marginTop: 14 }}>
+                            <TableHead
+                                columns={[
+                                    { label: trend.granularity === 'week' ? 'Week' : 'Day', flex: 1 },
+                                    { label: 'Items', width: 52, align: 'right' },
+                                    { label: 'Pos', width: 44, align: 'right' },
+                                    { label: 'Neu', width: 44, align: 'right' },
+                                    { label: 'Neg', width: 44, align: 'right' },
+                                ]}
+                            />
+                            {buckets.map((b) => (
+                                <div key={b.label} style={{ display: 'flex', padding: '5px 0', borderBottom: `1px solid ${C.line}`, fontSize: 13 }}>
+                                    <span style={{ flex: 1, fontWeight: 700 }}>{b.label}</span>
+                                    <span style={{ width: 52, textAlign: 'right', fontWeight: 800 }}>{b.total}</span>
+                                    <span style={{ width: 44, textAlign: 'right' }}>{b.positive}</span>
+                                    <span style={{ width: 44, textAlign: 'right' }}>{b.neutral}</span>
+                                    <span style={{ width: 44, textAlign: 'right' }}>{b.negative}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </Card>
+            </div>
+
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.trend}</Takeaway></div>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// 08 - Narrative drivers
+// ---------------------------------------------------------------------------
+
+const NarrativeSlide = ({ model, logo, index, total }) => {
+    const { terms, themes, tone, copy } = model;
+    const toneLegend = [
+        ...TONES.filter((t) => terms.some((term) => term.tone === t)).map((t) => ({ label: `Mostly ${TONE_LABEL[t].toLowerCase()}`, color: TONE_COLORS[t] })),
+        ...(terms.some((term) => !term.tone) ? [{ label: 'Unscored', color: C.faint }] : []),
+    ];
+
+    return (
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Narrative drivers"
+                title={copy.titles.narrative}
+                subtitle="Leading themes alongside the most repeated terms in item headlines."
+            />
+
+            <div style={{ flex: 1, minHeight: 0, ...grid('1fr 1fr', 20) }}>
+                <Card style={{ display: 'flex', flexDirection: 'column' }}>
+                    <CardLabel color={C.purple}>Most repeated headline terms</CardLabel>
+                    <div style={{ flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', justifyContent: 'center', gap: '6px 18px', padding: '0 10px' }}>
+                        {terms.map((term) => (
+                            <span key={term.text} style={{ fontSize: term.size, fontWeight: 800, color: term.color, lineHeight: 1.2 }}>
+                                {term.text}
+                                <span style={{ fontSize: 11, fontWeight: 700, color: C.muted, marginLeft: 3 }}>{term.count}</span>
+                            </span>
+                        ))}
+                        {terms.length === 0 && <span style={{ fontSize: 13, color: C.muted }}>No repeated terms.</span>}
+                    </div>
+                    {toneLegend.length > 0 && <Legend items={toneLegend} style={{ justifyContent: 'center', marginTop: 8 }} />}
+                </Card>
+
+                <Card>
+                    <CardLabel color={C.blue}>{themes.source === 'keywords' ? 'Primary themes' : 'Leading terms'}</CardLabel>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                        {themes.rows.map((theme) => (
+                            <BarRow
+                                key={theme.label}
+                                label={clampText(theme.label, 30)}
+                                value={theme.items}
+                                max={Math.max(1, tone.total)}
+                                color={theme.color}
+                                valueText={`${theme.items}  /  ${pct1(theme.items, tone.total)}${theme.positivePct === null ? '' : `  ·  ${theme.positivePct.toFixed(0)}% pos`}`}
+                                labelSize={15}
+                            />
+                        ))}
+                        {themes.rows.length === 0 && <p style={{ margin: 0, fontSize: 13, color: C.muted }}>No themes in this period.</p>}
+                    </div>
+                </Card>
+            </div>
+
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.narrative}</Takeaway></div>
+            <SourceNote>
+                Headline terms exclude brand names and generic words; the small figure is the number of items using the term.
+                {themes.source === 'keywords' ? ' Themes are platform keywords re-counted against item text.' : ''}
+            </SourceNote>
+        </Slide>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// 09 - Top coverage
+// ---------------------------------------------------------------------------
+
+const ContentSlide = ({ model, logo, index, total }) => {
+    const { topItems, copy } = model;
+    const columns = [
+        { label: '#', width: 44 },
+        { label: 'Item', flex: 1 },
+        { label: 'Tone', width: 110 },
+        { label: 'Views', width: 90, align: 'right' },
+        { label: 'Likes', width: 76, align: 'right' },
+        { label: 'Comments', width: 96, align: 'right' },
+    ];
+
+    return (
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Coverage examples"
+                title={copy.titles.content}
+                subtitle="Highest-impact items from the monitoring data and the label the platform gave each one."
+            />
+
+            <Card style={{ flex: 1, minHeight: 0, padding: '16px 22px' }}>
+                <TableHead columns={columns} />
+                {topItems.map((item, i) => (
+                    <div key={`${item.url}-${i}`} style={{ display: 'flex', alignItems: 'center', padding: '9px 0', borderBottom: i === topItems.length - 1 ? 'none' : `1px solid ${C.line}` }}>
+                        <span style={{ width: 44, flexShrink: 0, fontSize: 16, fontWeight: 800, color: C.brown }}>{String(i + 1).padStart(2, '0')}</span>
+                        <div style={{ flex: 1, minWidth: 0, paddingRight: 20 }}>
+                            <p style={{ margin: 0, fontSize: 11, fontWeight: 800, letterSpacing: 0.3, textTransform: 'uppercase', color: C.blue }}>
+                                {item.channel}{item.source !== item.channel ? `  ·  ${clampText(item.source, 34)}` : ''}  ·  {item.date}
+                            </p>
+                            <p style={{ margin: '3px 0 0', fontSize: 13.5, fontWeight: 600, lineHeight: 1.35, color: C.ink, whiteSpace: 'nowrap' }}>
+                                {clampText(item.title, 88)}
+                            </p>
+                        </div>
+                        <div style={{ width: 110, flexShrink: 0 }}><TonePill tone={item.tone} /></div>
+                        <span style={{ width: 90, flexShrink: 0, textAlign: 'right', fontSize: 14, fontWeight: 800 }}>{formatViews(item.views)}</span>
+                        {/* News sites expose no likes or comments: not captured, rather than zero. */}
+                        <span style={{ width: 76, flexShrink: 0, textAlign: 'right', fontSize: 14, color: item.isNews ? C.faint : C.ink }}>{item.isNews ? '—' : formatFull(item.likes)}</span>
+                        <span style={{ width: 96, flexShrink: 0, textAlign: 'right', fontSize: 14, color: item.isNews ? C.faint : C.ink }}>{item.isNews ? '—' : formatFull(item.comments)}</span>
+                    </div>
+                ))}
+            </Card>
+
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.content}</Takeaway></div>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// 10 - Communications priorities
+// ---------------------------------------------------------------------------
+
+const PrioritiesSlide = ({ model, logo, index, total }) => (
+    <Slide footer={model.footer} index={index} total={total}>
+        <SlideHeader
+            logo={logo}
+            number={index}
+            eyebrow="Communications priorities"
+            title="Monitoring priorities from this period’s data"
+            subtitle="For corporate affairs and the digital team. Each priority is tied to the figure on its right."
+        />
+
+        <Card style={{ flex: 1, minHeight: 0, padding: '8px 26px', display: 'flex', flexDirection: 'column', justifyContent: 'space-evenly' }}>
+            {model.copy.priorities.map((priority, i) => (
+                <div key={priority.title} style={{ display: 'flex', alignItems: 'center', gap: 24, padding: '20px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                        <p style={{ margin: 0, fontSize: 17, fontWeight: 800, color: C.ink, display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <Swatch color={priority.color} size={10} />
+                            <span style={{ color: C.brown }}>{String(i + 1).padStart(2, '0')}</span>
+                            {priority.title}
+                        </p>
+                        <p style={{ margin: '6px 0 0 20px', fontSize: 14, lineHeight: 1.5, color: C.inkSoft }}>{priority.body}</p>
+                    </div>
+                    <span
                         style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 20,
-                            backgroundColor: action.background,
-                            borderRadius: 14,
-                            padding: '20px 22px',
+                            flexShrink: 0,
+                            padding: '9px 14px',
+                            borderRadius: 8,
+                            backgroundColor: '#FFFFFF',
+                            border: `1px solid ${C.line}`,
+                            fontSize: 14,
+                            fontWeight: 800,
+                            color: C.ink,
+                            whiteSpace: 'nowrap',
                         }}
                     >
-                        <div
-                            style={{
-                                width: 48,
-                                height: 48,
-                                borderRadius: 12,
-                                backgroundColor: action.color,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                flexShrink: 0,
-                            }}
-                        >
-                            <span style={{ fontFamily: FONT_HEAD, fontSize: 17, fontWeight: 700, color: '#FFFFFF' }}>
-                                {String(index + 1).padStart(2, '0')}
-                            </span>
-                        </div>
+                        {priority.metric}
+                    </span>
+                </div>
+            ))}
+        </Card>
 
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                            <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 15, fontWeight: 700, color: COLORS.ink }}>{action.title}</p>
-                            <p style={{ margin: '6px 0 0', fontSize: 11.5, lineHeight: 1.5, color: COLORS.muted }}>{action.body}</p>
-                        </div>
-
-                        <div style={{ flexShrink: 0, textAlign: 'right' }}>
-                            <span
-                                style={{
-                                    display: 'inline-block',
-                                    backgroundColor: '#FFFFFF',
-                                    borderRadius: 6,
-                                    padding: '5px 10px',
-                                    fontSize: 9.5,
-                                    fontWeight: 700,
-                                    letterSpacing: 0.8,
-                                    textTransform: 'uppercase',
-                                    color: action.color,
-                                }}
-                            >
-                                {action.owner}
-                            </span>
-                            <p style={{ margin: '8px 0 0', fontFamily: FONT_HEAD, fontSize: 12, fontWeight: 700, color: action.color }}>{action.due}</p>
-                        </div>
-                    </div>
-                ))}
-            </div>
-
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <Callout eyebrow="Executive conclusion" headline={narrative.conclusion} body={narrative.executive} tone="dark" />
-            </div>
-        </>
-    );
-};
+        <SourceNote>{model.sourceLine}</SourceNote>
+    </Slide>
+);
 
 // ---------------------------------------------------------------------------
-// 09 - Methodology
+// 11 - Method & sources
 // ---------------------------------------------------------------------------
 
-const MethodologyPage = ({ model }) => {
-    const { lead, period, brands } = model;
-
-    const coverage = [
-        { value: formatFull(lead.mentions), label: 'Mentions analysed' },
-        { value: String(lead.channels.length || 0), label: 'Channels monitored' },
-        { value: formatCompact(lead.reach), label: 'Potential reach' },
-        { value: formatCompact(lead.engagement), label: 'Engagements' },
-        { value: String(period.days), label: 'Days covered' },
-        { value: String(brands.length), label: brands.length > 1 ? 'Brands compared' : 'Brand tracked' },
+const MethodSlide = ({ model, logo, index, total }) => {
+    const { method, tone } = model;
+    const stats = [
+        { label: 'Items retrieved', value: formatFull(method.retrieved) },
+        { label: 'Platform-reported total', value: method.reported ? formatFull(method.reported) : '—' },
+        { label: 'Items with a tone score', value: `${formatFull(method.scored)}  ·  ${pct1(method.scored, method.retrieved)}` },
+        { label: 'Dated items', value: `${formatFull(method.dated)}  ·  ${pct1(method.dated, method.retrieved)}` },
+        { label: 'Country-tagged items', value: `${formatFull(method.located)}  ·  ${pct1(method.located, method.retrieved)}` },
+        { label: 'Items with likes or comments', value: `${formatFull(method.withActions)}  ·  ${pct1(method.withActions, method.retrieved)}` },
+        { label: 'Unique news publishers', value: formatFull(method.publishers) },
+        { label: 'Channels with coverage', value: `${method.activeChannels} of 4` },
     ];
-
-    const dimensions = [
-        'Sentiment classification', 'Channel performance',
-        'Daily trend + peak drivers', 'Narrative themes',
-        'Geographic distribution', 'Top-performing content',
-        'Competitive share of voice', 'Prioritised actions',
+    const definitions = [
+        ['Tone', `Positive above +0.1, negative below −0.1, otherwise neutral.${tone.hasCounts ? '' : ' No item scores were returned, so shares derive from the average score.'}`],
+        ['Net tone', 'Positive share minus negative share of scored items, in percentage points.'],
+        ['Engagement', 'Captured likes and comments only. Views and unique reach are kept separate.'],
     ];
 
     return (
-        <>
-            <SectionTitle
-                eyebrow="08 / Methodology"
-                title="How this report is built"
-                subtitle="Coverage, classification basis and the dimensions included in this edition"
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Method & sources"
+                title="What the monitoring data can support"
+                subtitle={`${model.period.label}. Labels describe coverage; none is verified stakeholder opinion.`}
             />
 
-            <BlockLabel>Report coverage</BlockLabel>
-            <div style={{ ...grid('repeat(3, 1fr)', 14) }}>
-                {coverage.map((item) => (
-                    <div key={item.label} style={{ backgroundColor: COLORS.surface, borderRadius: 12, padding: '20px 20px' }}>
-                        <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 25, fontWeight: 700, color: COLORS.ink, letterSpacing: -0.5 }}>
-                            {item.value}
-                        </p>
-                        <p style={{ margin: '10px 0 0', fontSize: 9.5, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: COLORS.muted }}>
-                            {item.label}
-                        </p>
+            <div style={{ flex: 1, minHeight: 0, ...grid('1.6fr 1fr', 20) }}>
+                <Card>
+                    <CardLabel color={C.green}>ArabyProphet monitoring data</CardLabel>
+                    <div style={{ ...grid('1fr 1fr', '0 28px') }}>
+                        {stats.map((stat) => (
+                            <div key={stat.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '9px 0', borderBottom: `1px solid ${C.line}` }}>
+                                <span style={{ fontSize: 13, color: C.inkSoft }}>{stat.label}</span>
+                                <span style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>{stat.value}</span>
+                            </div>
+                        ))}
                     </div>
-                ))}
-            </div>
+                    <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 9 }}>
+                        {definitions.map(([term, text]) => (
+                            <p key={term} style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: C.inkSoft }}>
+                                <strong style={{ color: C.ink }}>{term}.</strong> {text}
+                            </p>
+                        ))}
+                    </div>
+                </Card>
 
-            <div style={{ marginTop: 34 }}>
-                <BlockLabel>Included dimensions</BlockLabel>
-                <div style={{ ...grid('1fr 1fr', '12px 24px') }}>
-                    {dimensions.map((dimension) => (
-                        <div key={dimension} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                            <Swatch color={COLORS.positive} size={9} />
-                            <span style={{ fontSize: 12, color: COLORS.inkSoft }}>{dimension}</span>
+                <Card>
+                    <CardLabel color={C.brown}>Linked evidence  /  open source</CardLabel>
+                    {method.evidence.map((item, i) => (
+                        <div key={`${item.url}-${i}`} style={{ padding: '10px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` }}>
+                            <p style={{ margin: 0, fontSize: 13, fontWeight: 800, color: C.blue }}>{clampText(item.source, 30)}  /  {item.date}</p>
+                            <p style={{ margin: '4px 0 0', fontSize: 12.5, lineHeight: 1.4, color: C.inkSoft }}>{clampText(item.title, 70)}</p>
                         </div>
                     ))}
-                </div>
+                    {method.evidence.length === 0 && <p style={{ margin: 0, fontSize: 13, color: C.muted }}>No linked items.</p>}
+                </Card>
             </div>
 
-            <div style={{ marginTop: 34 }}>
-                <BlockLabel>Classification basis</BlockLabel>
-                <div style={{ backgroundColor: COLORS.accentSoft, borderRadius: 14, padding: '22px 24px' }}>
-                    <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.7, color: COLORS.inkSoft }}>
-                        Mentions are scored per item where the source supports it, and fall back to the channel&rsquo;s average
-                        sentiment score where per-item coverage is below half the channel&rsquo;s volume. This edition classified{' '}
-                        <strong>{formatFull(lead.scoredCount)}</strong> of <strong>{formatFull(lead.mentionCount)}</strong>{' '}
-                        retrieved items directly for {lead.name}; the remainder is represented by its channel average.
-                        Potential reach is the audience a piece of coverage could have been seen by, not a count of unique
-                        people. Engagement counts likes and comments where the platform exposes them.
-                    </p>
-                </div>
-            </div>
-
-            <div style={{ marginTop: 'auto', paddingBottom: 10 }}>
-                <FootNote>
-                    Generated {formatDate(model.generatedOn)} by ArabyProphet · {period.start ? `${formatDateShort(period.start)} – ${formatDate(period.end)}` : 'full monitored period'}.
-                </FootNote>
-            </div>
-        </>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
     );
 };
 
@@ -1108,38 +912,29 @@ const MethodologyPage = ({ model }) => {
 // Document
 // ---------------------------------------------------------------------------
 
-// Rendered off-screen at true A4 size; the exporter walks the [data-report-page]
-// nodes and puts one node on one PDF page, so nothing is ever sliced in half.
+// Rendered off-screen at slide size; the exporter walks the [data-report-page]
+// nodes and puts one node on one PDF page.
 const SentimentReportDocument = React.forwardRef(({ model, logo }, ref) => {
     if (!model) return null;
 
-    const pages = [
-        { key: 'cover', node: <CoverPage model={model} logo={logo} />, flush: false, cover: true },
-        { key: 'pulse', node: <PulsePage model={model} /> },
-        model.timeline.days.length > 1 && { key: 'movement', node: <MovementPage model={model} /> },
-        model.lead.channels.length > 0 && { key: 'channel', node: <ChannelPage model={model} /> },
-        model.themes.length > 0 && { key: 'narrative', node: <NarrativePage model={model} /> },
-        model.regions.length > 0 && { key: 'geography', node: <GeographyPage model={model} /> },
-        model.topContent.length > 0 && { key: 'content', node: <ContentPage model={model} /> },
-        model.narrative.actions.length > 0 && { key: 'action', node: <ActionPage model={model} /> },
-        { key: 'methodology', node: <MethodologyPage model={model} /> },
+    const slides = [
+        { key: 'cover', Component: CoverSlide },
+        { key: 'brief', Component: ExecutiveBriefSlide },
+        { key: 'tone', Component: CoverageToneSlide },
+        { key: 'channels', Component: ChannelsSlide },
+        model.isComparison && { key: 'competition', Component: CompetitionSlide },
+        { key: 'geography', Component: GeographySlide },
+        model.trend.buckets.length > 0 && { key: 'trend', Component: TrendSlide },
+        (model.terms.length > 0 || model.themes.rows.length > 0) && { key: 'narrative', Component: NarrativeSlide },
+        model.topItems.length > 0 && { key: 'content', Component: ContentSlide },
+        model.copy.priorities.length > 0 && { key: 'priorities', Component: PrioritiesSlide },
+        { key: 'method', Component: MethodSlide },
     ].filter(Boolean);
 
     return (
-        <div
-            ref={ref}
-            style={{
-                width: PAGE_WIDTH,
-                backgroundColor: '#FFFFFF',
-                fontFamily: FONT_BODY,
-                color: COLORS.ink,
-            }}
-        >
-            {pages.map((page, index) => (
-                <Page key={page.key} index={index + 1} total={pages.length}>
-                    {!page.cover && <PageHeader logo={logo} pageNumber={index + 1} />}
-                    {page.node}
-                </Page>
+        <div ref={ref} style={{ width: SLIDE_WIDTH, backgroundColor: '#FFFFFF', fontFamily: FONT_DECK, color: C.ink }}>
+            {slides.map(({ key, Component }, i) => (
+                <Component key={key} model={model} logo={logo} index={i + 1} total={slides.length} />
             ))}
         </div>
     );

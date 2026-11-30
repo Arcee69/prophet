@@ -120,7 +120,7 @@ const BASELINE_PROBE_FIX =
     'img[width="1"][height="1"][src^="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP"]' +
     '{display:inline !important;vertical-align:baseline}';
 
-const withBaselineFix = async (task) => {
+export const withBaselineFix = async (task) => {
     const style = document.createElement('style');
     style.textContent = BASELINE_PROBE_FIX;
     document.head.appendChild(style);

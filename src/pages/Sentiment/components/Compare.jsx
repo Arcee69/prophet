@@ -25,7 +25,7 @@ import buildReputationPayload, { REPUTATION_REPORT_TYPE } from './report/reputat
 import ComparativeReportDocument from './report/ComparativeReportDocument'
 import buildComparativeModel from './report/buildComparativeModel'
 import buildComparativePayload, { COMPARATIVE_REPORT_TYPE } from './report/comparativePayload'
-import { slugify } from './report/reportTheme'
+import { SLIDE_PDF_PAGE, SLIDE_WIDTH, slugify } from './report/reportTheme'
 import exportReportPdf from '../../../utils/exportReportPdf'
 import exportPagePdf from '../../../utils/exportPagePdf'
 
@@ -975,6 +975,8 @@ const Compare = ({ search, setSearchList, initialRange }) => {
             try {
                 await exportReportPdf(reportDocRef.current, {
                     fileName: `${slugify(subject)}-${edition.slug}.pdf`,
+                    // The sentiment edition is a 16:9 slide deck; the others are A4.
+                    ...(exportState.kind === 'sentiment' ? { page: SLIDE_PDF_PAGE } : {}),
                     onProgress: ({ page, total }) => {
                         if (mounted) setExportState((prev) => ({ ...prev, page, total }));
                     }
@@ -1283,7 +1285,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
             {exportState.active && (
                 <div
                     aria-hidden='true'
-                    style={{ position: 'absolute', left: '-20000px', top: 0, width: 794, pointerEvents: 'none' }}
+                    style={{ position: 'absolute', left: '-20000px', top: 0, width: exportState.kind === 'sentiment' ? SLIDE_WIDTH : 794, pointerEvents: 'none' }}
                 >
                     {exportState.kind === 'sentiment' ? (
                         <SentimentReportDocument ref={reportDocRef} model={reportModel} logo={Logo} />

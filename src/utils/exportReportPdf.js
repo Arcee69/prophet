@@ -1,7 +1,8 @@
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
+import { withBaselineFix } from './exportPagePdf';
 
-// Turns an off-screen, A4-sized report document into a PDF, one DOM page per PDF page.
+// Turns an off-screen report document into a PDF, one DOM page per PDF page.
 //
 // The previous export captured the live dashboard as a single tall image and then
 // sliced it at fixed page intervals, which cut charts and headings in half and
@@ -37,35 +38,46 @@ const waitForImages = async (node) => {
     })));
 };
 
-export const exportReportPdf = async (rootNode, { fileName = 'report.pdf', scale = 2, onProgress } = {}) => {
+// `page` is the PDF page size in mm. It defaults to A4 portrait; the sentiment deck
+// passes a 16:9 landscape slide. Each captured node must have the same aspect ratio.
+export const exportReportPdf = async (
+    rootNode,
+    { fileName = 'report.pdf', scale = 2, onProgress, page = { ...A4, orientation: 'portrait' } } = {}
+) => {
     if (!rootNode) throw new Error('exportReportPdf: no report node to capture');
 
     const pages = [...rootNode.querySelectorAll('[data-report-page="true"]')];
     if (pages.length === 0) throw new Error('exportReportPdf: the report document rendered no pages');
 
+    // A webfont is only requested once laid-out text uses it, so let the document lay
+    // out first; otherwise fonts.ready can resolve before the request has started.
+    await nextFrame();
     await waitForFonts();
     await waitForImages(rootNode);
     await nextFrame();
 
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+    const format = [page.width, page.height];
+    const pdf = new jsPDF({ orientation: page.orientation, unit: 'mm', format, compress: true });
 
     for (let index = 0; index < pages.length; index += 1) {
         onProgress?.({ page: index + 1, total: pages.length });
 
-        const canvas = await html2canvas(pages[index], {
+        // Without the baseline fix every line of text is drawn a few pixels low and
+        // clipped at the bottom of its box (see withBaselineFix).
+        const canvas = await withBaselineFix(() => html2canvas(pages[index], {
             scale,
             useCORS: true,
             backgroundColor: '#FFFFFF',
             logging: false,
             imageTimeout: 15000,
-        });
+        }));
 
         // JPEG at high quality keeps a multi-page deck emailable; PNG pushed the same
         // report past 20MB, which several mail clients reject outright.
         const image = canvas.toDataURL('image/jpeg', 0.94);
 
-        if (index > 0) pdf.addPage('a4', 'portrait');
-        pdf.addImage(image, 'JPEG', 0, 0, A4.width, A4.height, undefined, 'FAST');
+        if (index > 0) pdf.addPage(format, page.orientation);
+        pdf.addImage(image, 'JPEG', 0, 0, page.width, page.height, undefined, 'FAST');
     }
 
     pdf.save(fileName);

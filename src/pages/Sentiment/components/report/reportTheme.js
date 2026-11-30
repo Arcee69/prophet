@@ -161,3 +161,45 @@ export const slugify = (value) =>
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '')
         .slice(0, 60) || 'report';
+
+// ---------------------------------------------------------------------------
+// Sentiment Intelligence deck
+//
+// The sentiment edition is a 16:9 slide deck rather than an A4 document. A slide is
+// 1280 x 720 CSS pixels and lands on a 13.333in x 7.5in PDF page, the same size as a
+// widescreen presentation slide, so the ratio matches with no letterboxing.
+// ---------------------------------------------------------------------------
+
+export const SLIDE_WIDTH = 1280;
+export const SLIDE_HEIGHT = 720;
+export const SLIDE_PDF_PAGE = { width: 338.67, height: 190.5, orientation: 'landscape' };
+
+export const DECK_COLORS = {
+    green: '#0B7A5C',
+    greenBright: '#1FA97A',
+    greenSoft: '#E6F4EF',
+    greenTrack: '#CFE3DC',
+    blue: '#2272B4',
+    purple: '#6A4C9C',
+    orange: '#E8892A',
+    brown: '#9A5408',
+    red: '#B23A48',
+    magenta: '#C2417F',
+    ink: '#13253E',
+    inkSoft: '#3C4B5E',
+    muted: '#5B6878',
+    faint: '#8A96A5',
+    line: '#DCE3EA',
+    surface: '#F4F7FA',
+    track: '#E4EAF0',
+};
+
+// Tone colors on the deck. Neutral is a real hue rather than gray because it is
+// usually the largest slice, and a gray majority reads as missing data.
+export const DECK_TONE_COLORS = {
+    positive: DECK_COLORS.green,
+    neutral: DECK_COLORS.purple,
+    negative: DECK_COLORS.red,
+};
+
+export const FONT_DECK = "'Inter', 'Helvetica Neue', Arial, sans-serif";

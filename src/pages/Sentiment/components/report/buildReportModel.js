@@ -1,460 +1,597 @@
-import { COLORS, channelColor, formatCompact, formatFull } from './reportTheme';
+import { DECK_COLORS as C, DECK_TONE_COLORS as TONE_COLORS, clampText, formatCompact, formatFull } from './reportTheme';
+import { toneOf } from '../../../../utils/sentimentHelpers';
 
-// Turns the board's raw API payloads into the shape the exported PDF renders.
+// Turns the board's raw API payloads into the Sentiment Intelligence slide deck.
 //
-// The export used to be a screenshot of the live dashboard, so it inherited the
-// dashboard's layout, its interactive controls and its single-brand toggles. This
-// builder recomputes every figure for every brand instead, so the document can be
-// laid out for print and can say something about brands that are not currently
-// selected on screen.
+// Every figure is counted from the item list the board already holds, so the deck
+// can say "7 of 17 items" rather than quoting a rounded share. Slide headlines and
+// takeaways are generated from those counts too: the deck leads with numbers and
+// keeps prose to one sentence per slide.
 
-const POSITIVE_THRESHOLD = 0.1;
-const NEGATIVE_THRESHOLD = -0.1;
+const SMALL_SAMPLE = 30;
+const DAY = 86_400_000;
+
+export const TONES = ['positive', 'neutral', 'negative'];
+export const TONE_LABEL = { positive: 'Positive', neutral: 'Neutral', negative: 'Negative' };
 
 const CHANNELS = [
-    { key: 'news_sentiment', type: 'News', label: 'News' },
-    { key: 'twitter_sentiment', type: 'Twitter', label: 'Twitter/X' },
-    { key: 'youtube_sentiment', type: 'Youtube', label: 'YouTube' },
-    { key: 'linkedin_sentiment', type: 'Linkedin', label: 'LinkedIn' },
+    { type: 'News', key: 'news_sentiment', label: 'Online news', group: 'news', color: C.blue },
+    { type: 'Twitter', key: 'twitter_sentiment', label: 'X', group: 'social', color: C.orange },
+    { type: 'Youtube', key: 'youtube_sentiment', label: 'YouTube', group: 'social', color: C.brown },
+    { type: 'Linkedin', key: 'linkedin_sentiment', label: 'LinkedIn', group: 'social', color: C.magenta },
 ];
+const CHANNEL_BY_TYPE = Object.fromEntries(CHANNELS.map((channel) => [channel.type, channel]));
 
-// Mention types as the dashboard stores them, mapped to the labels the PDF prints.
-const CHANNEL_LABELS = CHANNELS.reduce((acc, channel) => ({ ...acc, [channel.type]: channel.label }), {});
-
-// Words that top the keyword lists but carry no narrative meaning.
+// Words that top a frequency count but say nothing about the story. Includes the
+// French articles that appear in Francophone African coverage.
 const STOP_WORDS = new Set([
     'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'has', 'had', 'was', 'were', 'are',
     'you', 'your', 'they', 'their', 'there', 'about', 'into', 'than', 'then', 'them', 'will', 'would',
     'been', 'being', 'said', 'says', 'more', 'most', 'some', 'such', 'over', 'after', 'also', 'when',
     'what', 'which', 'who', 'how', 'its', 'his', 'her', 'our', 'out', 'not', 'but', 'all', 'can',
     'new', 'one', 'two', 'now', 'get', 'got', 'just', 'like', 'make', 'made', 'via', 'amp', 'https',
+    'http', 'www', 'com', 'today', 'news', 'video', 'watch', 'read', 'here', 'year', 'years', 'week',
+    'les', 'des', 'une', 'pour', 'dans', 'par', 'sur', 'avec', 'est', 'qui', 'que', 'aux', 'son', 'ses',
+    'plc', 'ltd', 'limited', 'inc', 'company', 'group',
 ]);
 
-const toneOf = (score) => {
-    if (typeof score !== 'number') return 'neutral';
-    if (score > POSITIVE_THRESHOLD) return 'positive';
-    if (score < NEGATIVE_THRESHOLD) return 'negative';
-    return 'neutral';
+// Location fields that name a region rather than a country cannot place an item.
+const REGIONAL = new Set([
+    'africa', 'europe', 'asia', 'global', 'worldwide', 'international', 'world', 'middle east',
+    'north america', 'south america', 'latin america', 'west africa', 'east africa', 'southern africa',
+    'central africa', 'north africa', 'sub-saharan africa', 'unknown',
+]);
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+export const share = (n, base) => (base > 0 ? (n / base) * 100 : 0);
+export const pct1 = (n, base) => `${share(n, base).toFixed(1)}%`;
+// Exact below 10,000 so a small figure is not rounded away (1,998 rather than 2K).
+export const formatViews = (n) => (Math.abs(n) < 10_000 ? formatFull(n) : formatCompact(n));
+export const signed1 = (value) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(1)}`;
+
+const sumBy = (items, pick) => items.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
+const isScored = (mention) => typeof mention.sentiment === 'number';
+const toneOfMention = (mention) => (isScored(mention) ? toneOf(mention.sentiment) : null);
+
+const countTones = (items) => {
+    const counts = { positive: 0, neutral: 0, negative: 0, unscored: 0, scored: 0, total: items.length };
+    items.forEach((mention) => {
+        const tone = toneOfMention(mention);
+        counts[tone || 'unscored'] += 1;
+    });
+    counts.scored = counts.total - counts.unscored;
+    return counts;
 };
 
-// Fallback split when per-item scores are too sparse to classify directly: the same
-// derivation the dashboard uses, so the PDF and the screen never disagree.
-const splitFromAverage = (source = {}) => {
-    const score = source.average_score || 0;
-    if (score > POSITIVE_THRESHOLD) {
+const dominantOf = (counts) => TONES.reduce((best, tone) => (counts[tone] > counts[best] ? tone : best), 'neutral');
+
+const hostOf = (url) => {
+    try {
+        return new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+        return null;
+    }
+};
+
+const startOfDay = (value) => {
+    const date = new Date(value);
+    date.setHours(0, 0, 0, 0);
+    return date;
+};
+const addDays = (date, days) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+const validDate = (value) => value && !Number.isNaN(new Date(value).getTime());
+
+const MONTH_SHORT = (date) => date.toLocaleDateString('en-GB', { month: 'short' });
+const MONTH_LONG = (date) => date.toLocaleDateString('en-GB', { month: 'long' });
+
+// "4 Nov", "1-7 Nov", "29 Oct-4 Nov".
+const rangeLabel = (from, to) => {
+    if (from.getTime() === to.getTime()) return `${from.getDate()} ${MONTH_SHORT(from)}`;
+    if (from.getMonth() === to.getMonth()) return `${from.getDate()}-${to.getDate()} ${MONTH_SHORT(to)}`;
+    return `${from.getDate()} ${MONTH_SHORT(from)}-${to.getDate()} ${MONTH_SHORT(to)}`;
+};
+
+// "1-29 November 2026", "28 October-3 November 2026", or the full form across years.
+export const periodLabel = (start, end, short = false) => {
+    if (!validDate(start) || !validDate(end)) return 'Full monitored period';
+    const from = new Date(start);
+    const to = new Date(end);
+    const month = short ? MONTH_SHORT : MONTH_LONG;
+    if (from.getFullYear() !== to.getFullYear()) {
+        return `${from.getDate()} ${month(from)} ${from.getFullYear()}-${to.getDate()} ${month(to)} ${to.getFullYear()}`;
+    }
+    if (from.getMonth() !== to.getMonth()) {
+        return `${from.getDate()} ${month(from)}-${to.getDate()} ${month(to)} ${to.getFullYear()}`;
+    }
+    return from.getDate() === to.getDate()
+        ? `${to.getDate()} ${month(to)} ${to.getFullYear()}`
+        : `${from.getDate()}-${to.getDate()} ${month(to)} ${to.getFullYear()}`;
+};
+
+// Fallback split for a brand with no per-item scores at all: the same derivation the
+// dashboard uses, so the deck and the screen agree. Shares only, no counts.
+const splitFromAverage = (score = 0) => {
+    if (score > 0.1) {
         const positive = Math.round(((score + 1) / 2) * 100);
         return { positive, neutral: 100 - positive, negative: 0 };
     }
-    if (score < NEGATIVE_THRESHOLD) {
+    if (score < -0.1) {
         const negative = Math.round(((-score + 1) / 2) * 100);
         return { positive: 0, neutral: 100 - negative, negative };
     }
     return { positive: 0, neutral: 100, negative: 0 };
 };
 
-// Per-item classification is exact but not always present (news is fully scored,
-// YouTube only partly), so it is only trusted once it covers half the mentions.
-const splitFromMentions = (mentions, fallbackSource) => {
-    const scored = mentions.filter((m) => m.sentiment !== null && m.sentiment !== undefined);
-    const coverage = mentions.length > 0 ? scored.length / mentions.length : 0;
-
-    if (scored.length > 0 && coverage >= 0.5) {
-        const counts = { positive: 0, neutral: 0, negative: 0 };
-        scored.forEach((m) => { counts[m.tone || toneOf(m.sentiment)] += 1; });
-        const pct = (n) => Math.round((n / scored.length) * 100);
-        return {
-            positive: pct(counts.positive),
-            neutral: pct(counts.neutral),
-            negative: pct(counts.negative),
-            basis: `${formatFull(scored.length)} classified mentions`,
-            scoredCount: scored.length,
-        };
-    }
-
-    return { ...splitFromAverage(fallbackSource), basis: 'channel average score', scoredCount: scored.length };
-};
-
-const sumBy = (items, pick) => items.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
-
-const dayKey = (value) => {
-    if (!value) return null;
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date.toISOString().split('T')[0];
-};
-
+// ---------------------------------------------------------------------------
+// Sections
 // ---------------------------------------------------------------------------
 
-const buildBrand = (name, index, summaryPayload, mentions, colorAt) => {
-    const summary = summaryPayload?.summary || {};
-    const totalMentions = summary.total_mentions || mentions.length;
-    const reach = summary.total_reach ?? summary.estimated_reach ?? sumBy(mentions, (m) => m.views);
-    const engagement = sumBy(mentions, (m) => m.engagement);
-    const split = splitFromMentions(mentions, summary);
-
-    const channels = CHANNELS
-        .map((channel) => {
-            const items = mentions.filter((m) => m.type === channel.type);
-            const count = summary?.[channel.key]?.mentions || items.length;
-            if (count === 0) return null;
-            const channelSplit = splitFromMentions(items, summary?.[channel.key] || {});
-            return {
-                label: channel.label,
-                color: channelColor(channel.label),
-                mentions: count,
-                reach: sumBy(items, (m) => m.views),
-                engagement: sumBy(items, (m) => m.engagement),
-                ...channelSplit,
-            };
-        })
-        .filter(Boolean)
-        .sort((a, b) => b.mentions - a.mentions);
-
+const buildTone = (mentions, summary) => {
+    const counts = countTones(mentions);
+    if (counts.scored > 0) {
+        const pct = Object.fromEntries(TONES.map((tone) => [tone, share(counts[tone], counts.scored)]));
+        return { ...counts, base: counts.scored, pct, net: pct.positive - pct.negative, dominant: dominantOf(counts), hasCounts: true };
+    }
+    const pct = splitFromAverage(summary?.average_score || 0);
     return {
-        name,
-        color: colorAt(index),
-        mentions: totalMentions,
-        reach,
-        engagement,
-        views: sumBy(mentions, (m) => m.views),
-        likes: sumBy(mentions, (m) => m.likes),
-        comments: sumBy(mentions, (m) => m.comments),
-        // Engagement as a share of the audience the coverage reached.
-        engagementRate: reach > 0 ? (engagement / reach) * 100 : 0,
-        // Reach delivered per mention - how far the average piece of coverage travelled.
-        amplification: totalMentions > 0 ? reach / totalMentions : 0,
-        positive: split.positive,
-        neutral: split.neutral,
-        negative: split.negative,
-        netSentiment: split.positive - split.negative,
-        basis: split.basis,
-        scoredCount: split.scoredCount,
-        channels,
-        mentionCount: mentions.length,
+        ...counts,
+        positive: null,
+        neutral: null,
+        negative: null,
+        base: 0,
+        pct,
+        net: pct.positive - pct.negative,
+        dominant: dominantOf(pct),
+        hasCounts: false,
     };
 };
 
-const buildTimeline = (brands, mentionsByBrand) => {
-    const days = [...new Set(
-        mentionsByBrand.flat().map((m) => dayKey(m.publishedAt)).filter(Boolean)
-    )].sort();
+const buildChannels = (mentions, summary) => CHANNELS.map((channel) => {
+    const items = mentions.filter((mention) => mention.type === channel.type);
+    return {
+        ...channel,
+        items: items.length,
+        tones: countTones(items),
+        views: sumBy(items, (m) => m.views),
+        likes: sumBy(items, (m) => m.likes),
+        comments: sumBy(items, (m) => m.comments),
+        engagement: sumBy(items, (m) => m.engagement),
+        reported: summary?.[channel.key]?.mentions || 0,
+    };
+});
 
-    if (days.length === 0) return { days: [], series: [], markers: [], peaks: [] };
+const buildGroups = (mentions) => {
+    const news = mentions.filter((m) => CHANNEL_BY_TYPE[m.type]?.group === 'news');
+    const social = mentions.filter((m) => CHANNEL_BY_TYPE[m.type]?.group === 'social');
+    const shape = (key, label, color, items) => ({
+        key,
+        label,
+        color,
+        items: items.length,
+        tones: countTones(items),
+        views: sumBy(items, (m) => m.views),
+        likes: sumBy(items, (m) => m.likes),
+        comments: sumBy(items, (m) => m.comments),
+    });
+    return {
+        news: shape('news', 'Online news', C.blue, news),
+        social: shape('social', 'Social media', C.orange, social),
+    };
+};
 
-    const series = brands.map((brand, index) => {
-        const totals = new Map(days.map((day) => [day, 0]));
-        (mentionsByBrand[index] || []).forEach((mention) => {
-            const day = dayKey(mention.publishedAt);
-            if (day && totals.has(day)) totals.set(day, totals.get(day) + 1);
-        });
-        return { name: brand.name, color: brand.color, data: days.map((day) => totals.get(day)) };
+const countryOf = (location) => {
+    if (!location) return null;
+    const parts = String(location).split(',').map((part) => part.trim()).filter(Boolean);
+    const country = parts[parts.length - 1];
+    return country && !REGIONAL.has(country.toLowerCase()) ? country : null;
+};
+
+const buildGeography = (mentions, summary, getLocationName) => {
+    const counts = new Map();
+    mentions.forEach((mention) => {
+        const country = countryOf(mention.location);
+        if (country) counts.set(country, (counts.get(country) || 0) + 1);
     });
 
-    // Peak attribution: the busiest days for the lead brand, each labelled with the
-    // mention that pulled the most interaction that day.
-    const lead = series[0];
-    const leadMentions = mentionsByBrand[0] || [];
-    const peaks = days
-        .map((day, index) => ({ day, index, value: lead ? lead.data[index] : 0 }))
-        .filter((entry) => entry.value > 0)
-        .sort((a, b) => b.value - a.value)
-        .slice(0, 3)
-        .sort((a, b) => a.index - b.index)
-        .map((entry) => {
-            const sameDay = leadMentions.filter((m) => dayKey(m.publishedAt) === entry.day);
-            const driver = [...sameDay].sort((a, b) => b.engagement - a.engagement)[0];
-            const scored = sameDay.filter((m) => m.sentiment !== null && m.sentiment !== undefined);
-            const average = scored.length > 0 ? sumBy(scored, (m) => m.sentiment) / scored.length : 0;
-            const tone = toneOf(average);
-            return {
-                ...entry,
-                tone,
-                color: tone === 'positive' ? COLORS.positive : tone === 'negative' ? COLORS.negative : COLORS.violet,
-                label: new Date(entry.day).toLocaleDateString('en-US', { day: 'numeric', month: 'short' }).toUpperCase(),
-                headline: driver?.title || `${formatFull(entry.value)} mentions`,
-                channel: driver?.type || '',
-            };
-        });
+    let basis = 'items';
+    // No item carried a location: fall back to the API's news location roll-up.
+    if (counts.size === 0) {
+        const regions = summary?.location_sentiments?.news || summary?.country_sentiments?.news || {};
+        if (!Array.isArray(regions)) {
+            Object.entries(regions).forEach(([name, data]) => {
+                const label = getLocationName ? getLocationName(name) : name;
+                if (!label || REGIONAL.has(String(label).toLowerCase()) || !data?.mentions) return;
+                counts.set(label, (counts.get(label) || 0) + data.mentions);
+            });
+            if (counts.size > 0) basis = 'news-regions';
+        }
+    }
 
-    const leadTotals = lead ? lead.data : [];
-    const busiestIndex = leadTotals.reduce((best, value, i) => (value > leadTotals[best] ? i : best), 0);
-    const quietestIndex = leadTotals.reduce((best, value, i) => (value < leadTotals[best] ? i : best), 0);
-    const label = (index) => (days[index]
-        ? new Date(days[index]).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })
-        : '—');
+    const ranked = [...counts.entries()].map(([name, items]) => ({ name, items })).sort((a, b) => b.items - a.items);
+    const tagged = sumBy(ranked, (row) => row.items);
+    const total = Math.max(mentions.length, tagged);
+    const top = ranked.slice(0, 4);
+    const rest = ranked.slice(4);
+    const rows = rest.length > 0
+        ? [...top, { name: `${rest.length} other ${rest.length === 1 ? 'country' : 'countries'}`, items: sumBy(rest, (r) => r.items) }]
+        : top;
 
     return {
-        days,
-        series,
-        peaks,
-        markers: peaks.map((peak) => ({ index: peak.index, value: peak.value, color: peak.color, label: peak.label })),
-        stats: {
-            activeDays: days.length,
-            averagePerDay: days.length > 0 ? sumBy(leadTotals, (v) => v) / days.length : 0,
-            busiest: { label: label(busiestIndex), value: leadTotals[busiestIndex] || 0 },
-            quietest: { label: label(quietestIndex), value: leadTotals[quietestIndex] || 0 },
-        },
+        rows,
+        countries: ranked.length,
+        tagged,
+        unknown: Math.max(0, total - tagged),
+        total,
+        basis,
     };
 };
 
-// Themes are the platform's own top keywords, re-measured against the mention text so
-// each one carries a real volume and a real positive share rather than a bare word.
-const buildThemes = (topWords = {}, mentions = []) => {
-    const words = new Map();
+const buildPublishers = (mentions) => {
+    const news = mentions.filter((m) => m.type === 'News');
+    const counts = new Map();
+    news.forEach((mention) => {
+        const host = hostOf(mention.url);
+        if (host) counts.set(host, (counts.get(host) || 0) + 1);
+    });
+    const ranked = [...counts.entries()].map(([name, items]) => ({ name, items })).sort((a, b) => b.items - a.items);
+    return { top: ranked.slice(0, 5), unique: ranked.length, base: news.length };
+};
+
+// Daily buckets for a window of two weeks or less, weekly beyond that. A short
+// remainder (under four days) joins the last week rather than plotting a stub week
+// whose low count would read as a collapse in coverage.
+const buildTrend = (mentions, start, end) => {
+    const dated = mentions.filter((m) => validDate(m.publishedAt));
+    if (dated.length === 0) return { granularity: null, buckets: [], undated: mentions.length, peak: null };
+
+    const times = dated.map((m) => new Date(m.publishedAt).getTime());
+    const first = startOfDay(validDate(start) ? start : Math.min(...times));
+    const last = startOfDay(validDate(end) ? end : Math.max(...times));
+    const span = Math.max(1, Math.round((last - first) / DAY) + 1);
+
+    const ranges = [];
+    let granularity = 'day';
+    if (span <= 14) {
+        for (let day = 0; day < span; day += 1) ranges.push([day, day]);
+    } else {
+        granularity = 'week';
+        const full = Math.floor(span / 7);
+        const remainder = span - full * 7;
+        for (let week = 0; week < full; week += 1) ranges.push([week * 7, week * 7 + 6]);
+        if (remainder >= 4) ranges.push([full * 7, span - 1]);
+        else if (remainder > 0) ranges[ranges.length - 1][1] = span - 1;
+    }
+
+    const buckets = ranges.map(([from, to]) => {
+        const fromDate = addDays(first, from);
+        const toDate = addDays(first, to);
+        return { label: rangeLabel(fromDate, toDate), total: 0, positive: 0, neutral: 0, negative: 0, unscored: 0 };
+    });
+
+    dated.forEach((mention) => {
+        const offset = Math.min(span - 1, Math.max(0, Math.round((startOfDay(mention.publishedAt) - first) / DAY)));
+        const index = ranges.findIndex(([from, to]) => offset >= from && offset <= to);
+        const bucket = buckets[index];
+        if (!bucket) return;
+        bucket.total += 1;
+        bucket[toneOfMention(mention) || 'unscored'] += 1;
+    });
+
+    const peakIndex = buckets.reduce((best, bucket, i) => (bucket.total > buckets[best].total ? i : best), 0);
+    return {
+        granularity,
+        buckets,
+        undated: mentions.length - dated.length,
+        peak: { ...buckets[peakIndex], index: peakIndex, isFirst: peakIndex === 0 },
+    };
+};
+
+const tokenize = (text) => (String(text || '').toLowerCase().match(/\p{L}[\p{L}\p{N}'’-]*/gu) || [])
+    .map((word) => word.replace(/['’]s$/, '').replace(/['’-]+$/, ''));
+
+// Most repeated terms across item headlines, counted once per item, coloured by the
+// tone most of their items carry.
+const buildTerms = (mentions, brandNames) => {
+    const excluded = new Set(brandNames.flatMap((name) => tokenize(name)));
+    const termItems = new Map();
+
+    mentions.forEach((mention) => {
+        const words = new Set(tokenize(mention.title).filter((word) =>
+            word.length >= 3 && !STOP_WORDS.has(word) && !excluded.has(word) && !/^\d/.test(word)
+        ));
+        words.forEach((word) => {
+            if (!termItems.has(word)) termItems.set(word, []);
+            termItems.get(word).push(mention);
+        });
+    });
+
+    const ranked = [...termItems.entries()]
+        .map(([text, items]) => ({ text, count: items.length, tones: countTones(items) }))
+        .sort((a, b) => (b.count - a.count) || a.text.localeCompare(b.text))
+        .slice(0, 14);
+
+    const max = Math.max(1, ...ranked.map((t) => t.count));
+    const min = Math.min(max, ...ranked.map((t) => t.count));
+
+    return ranked.map((term) => {
+        const tone = term.tones.scored > 0 ? dominantOf(term.tones) : null;
+        const cased = displayCase(term.text, mentions);
+        return {
+            text: cased === cased.toUpperCase() ? cased : term.text,
+            count: term.count,
+            tone,
+            color: tone ? TONE_COLORS[tone] : C.faint,
+            size: Math.round(16 + (max === min ? 8 : ((term.count - min) / (max - min)) * 22)),
+        };
+    });
+};
+
+// The spelling a word most often has in the headlines: keeps COTCO and PDMR in
+// capitals and "Bini a Warak" as written, instead of forcing title case.
+const displayCase = (phrase, mentions) => {
+    const pattern = new RegExp(phrase.split(/\s+/).map(escapeRegExp).join('\\s+'), 'giu');
+    const forms = new Map();
+    mentions.forEach((m) => (String(m.title || '').match(pattern) || []).forEach((form) => forms.set(form, (forms.get(form) || 0) + 1)));
+    const best = [...forms.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (best && best !== best.toLowerCase()) return best;
+    return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+};
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The platform's own keywords, re-counted against item text so each carries a real
+// item count and positive share. An item can match several themes.
+const buildThemes = (topWords, mentions, terms) => {
+    const words = new Set();
     Object.values(topWords || {}).forEach((channel) => {
         ['positive', 'negative'].forEach((tone) => {
             (channel?.[tone] || []).forEach((word) => {
                 const clean = String(word || '').toLowerCase().trim();
-                if (clean.length < 4 || STOP_WORDS.has(clean)) return;
-                if (!words.has(clean)) words.set(clean, { word: clean, seededTone: tone });
+                if (clean.length >= 3 && !STOP_WORDS.has(clean)) words.add(clean);
             });
         });
     });
 
-    const corpus = mentions.map((m) => ({
-        text: `${m.title || ''} ${m.description || ''}`.toLowerCase(),
-        tone: m.tone || toneOf(m.sentiment),
-        scored: m.sentiment !== null && m.sentiment !== undefined,
-        engagement: m.engagement || 0,
-    }));
+    const corpus = mentions.map((m) => ({ text: `${m.title || ''} ${m.description || ''}`.toLowerCase(), mention: m }));
+    const measured = [...words].map((word) => {
+        const pattern = new RegExp(`(^|[^\\p{L}])${escapeRegExp(word)}($|[^\\p{L}])`, 'u');
+        const items = corpus.filter((entry) => pattern.test(entry.text)).map((entry) => entry.mention);
+        return { label: word, items: items.length, tones: countTones(items) };
+    }).filter((theme) => theme.items > 0);
 
-    const measured = [...words.values()].map(({ word, seededTone }) => {
-        const matches = corpus.filter((item) => item.text.includes(word));
-        const scored = matches.filter((item) => item.scored);
-        const positives = scored.filter((item) => item.tone === 'positive').length;
-        const negatives = scored.filter((item) => item.tone === 'negative').length;
-        return {
-            label: word.replace(/\b\w/g, (c) => c.toUpperCase()),
-            mentions: matches.length,
-            engagement: sumBy(matches, (item) => item.engagement),
-            positivePct: scored.length > 0 ? Math.round((positives / scored.length) * 100) : null,
-            negativePct: scored.length > 0 ? Math.round((negatives / scored.length) * 100) : null,
-            tone: seededTone,
-        };
-    });
-
-    const ranked = measured.filter((theme) => theme.mentions > 0).sort((a, b) => b.mentions - a.mentions);
-    // Nothing matched the mention text (short feeds, or keywords drawn from bodies we
-    // do not hold): fall back to the raw keyword order so the page still has content.
-    const themes = ranked.length > 0 ? ranked : measured.slice(0, 7);
-
-    const palette = [COLORS.positive, COLORS.info, '#0EA5E9', COLORS.accent, COLORS.violet, COLORS.negative, '#14B8A6'];
-
-    return themes.slice(0, 7).map((theme, index) => ({ ...theme, color: palette[index % palette.length] }));
-};
-
-const buildPhrases = (topWords = {}) => {
-    const seen = new Map();
-    Object.values(topWords || {}).forEach((channel) => {
-        (channel?.positive || []).forEach((word) => seen.set(String(word).toLowerCase(), 'positive'));
-        (channel?.negative || []).forEach((word) => {
-            const key = String(word).toLowerCase();
-            // A word claimed by both sides reads as contested, not positive.
-            seen.set(key, seen.has(key) ? 'mixed' : 'negative');
-        });
-    });
-
-    const toneColor = { positive: COLORS.positive, negative: COLORS.negative, mixed: COLORS.accent };
-    const sizes = [30, 26, 23, 21, 19, 18, 17, 16, 15, 14, 14, 13];
-
-    return [...seen.entries()]
-        .filter(([word]) => word.length >= 3 && !STOP_WORDS.has(word))
-        .slice(0, 12)
-        .map(([word, tone], index) => ({
-            text: word,
-            tone,
-            color: toneColor[tone],
-            size: sizes[index] || 13,
-        }));
-};
-
-const buildTopContent = (brands, mentionsByBrand) => {
-    const all = [];
-    mentionsByBrand.forEach((mentions, index) => {
-        mentions.forEach((mention) => {
-            all.push({ ...mention, brand: brands[index]?.name, brandColor: brands[index]?.color });
-        });
-    });
-
-    return all
-        .sort((a, b) => (b.engagement - a.engagement) || (b.views - a.views))
-        .slice(0, 7)
-        .map((mention, index) => ({
-            rank: index + 1,
-            channel: CHANNEL_LABELS[mention.type] || mention.type,
-            channelColor: channelColor(CHANNEL_LABELS[mention.type] || mention.type),
-            title: mention.title,
-            brand: mention.brand,
-            brandColor: mention.brandColor,
-            reach: mention.views,
-            engagement: mention.engagement,
-            tone: mention.tone || toneOf(mention.sentiment),
-            publishedAt: mention.publishedAt,
-        }));
-};
-
-const buildRegions = (summaryPayload, getLocationName) => {
-    const regions = summaryPayload?.location_sentiments?.news || summaryPayload?.country_sentiments?.news || {};
-    const entries = Array.isArray(regions) ? [] : Object.entries(regions);
-
-    return entries
-        .map(([name, data]) => {
-            const tone = toneOf(data?.average_score);
-            return {
-                name: getLocationName ? getLocationName(name) : name,
-                mentions: data?.mentions || 0,
-                score: data?.average_score || 0,
-                tone,
-                color: tone === 'positive' ? COLORS.positive : tone === 'negative' ? COLORS.negative : COLORS.neutral,
-            };
-        })
-        .sort((a, b) => b.mentions - a.mentions)
-        .slice(0, 6);
-};
-
-// ---------------------------------------------------------------------------
-// Narrative: short, factual sentences derived from the numbers above, so the
-// document reads as a briefing rather than a dump of charts.
-// ---------------------------------------------------------------------------
-
-const buildNarrative = (lead, brands, timeline, themes, topContent) => {
-    const net = lead.netSentiment;
-    const verdict =
-        net >= 25 ? 'Positive momentum with a contained risk pocket.'
-            : net >= 5 ? 'Net-positive conversation with pressure worth watching.'
-                : net <= -25 ? 'Negative conversation that needs an active response.'
-                    : net <= -5 ? 'Sentiment is tilting negative and needs correction.'
-                        : 'A largely neutral conversation with room to set the narrative.';
-
-    const strongestChannel = [...lead.channels].sort((a, b) => b.positive - a.positive)[0];
-    const riskChannel = [...lead.channels].sort((a, b) => b.negative - a.negative)[0];
-    const loudestChannel = lead.channels[0];
-    const riskTheme = [...themes].filter((t) => t.positivePct !== null).sort((a, b) => a.positivePct - b.positivePct)[0];
-    const strongTheme = [...themes].filter((t) => t.positivePct !== null).sort((a, b) => b.positivePct - a.positivePct)[0];
-
-    // The loudest channel is often also the most negative one, so the clause has to
-    // read as one statement about one channel rather than naming it twice.
-    const riskClause = !riskChannel || riskChannel.negative <= 0
-        ? ''
-        : riskChannel.label === loudestChannel?.label
-            ? ` and also carries the highest negative share at ${riskChannel.negative}%`
-            : `, while ${riskChannel.label} carries the highest negative share at ${riskChannel.negative}%`;
-
-    const singleBrandExecutive = lead.channels.length > 0
-        ? `${loudestChannel.label} owns the volume at ${formatFull(loudestChannel.mentions)} mentions${riskClause}.`
-        : `${formatFull(lead.mentions)} mentions captured across the monitored channels.`;
-
-    // On a comparison board the cover summarises every brand, so its signal line has
-    // to name who leads on what rather than describing the lead brand's channels.
-    const volumeLeader = [...brands].sort((a, b) => b.mentions - a.mentions)[0];
-    const sentimentLeader = [...brands].sort((a, b) => b.netSentiment - a.netSentiment)[0];
-    const netLabel = (brand) => `${brand.netSentiment > 0 ? '+' : ''}${brand.netSentiment}`;
-
-    const executive = brands.length < 2
-        ? singleBrandExecutive
-        : volumeLeader.name === sentimentLeader.name
-            ? `${volumeLeader.name} leads on both volume, with ${formatFull(volumeLeader.mentions)} mentions and ${volumeLeader.shareOfVoice.toFixed(1)}% share of voice, and sentiment at ${netLabel(volumeLeader)}.`
-            : `${volumeLeader.name} leads volume with ${formatFull(volumeLeader.mentions)} mentions and ${volumeLeader.shareOfVoice.toFixed(1)}% share of voice; ${sentimentLeader.name} leads sentiment at ${netLabel(sentimentLeader)}.`;
-
-    const channelSignal = !strongestChannel || !riskChannel
-        ? {
-            headline: 'Coverage is concentrated in a single channel.',
-            body: 'Widening the channel mix would reduce exposure to a single platform’s swing.',
-        }
-        : strongestChannel.label === riskChannel.label
-            ? {
-                headline: `${strongestChannel.label} is the most polarised channel.`,
-                body: `It carries both the strongest positive share at ${strongestChannel.positive}% and the highest negative share at ${riskChannel.negative}%, so it rewards engagement and punishes silence in equal measure.`,
-            }
-            : {
-                headline: `${strongestChannel.label} carries the most favourable coverage.`,
-                body: `${riskChannel.label} holds the highest negative share at ${riskChannel.negative}% and is where a response will move the number fastest.`,
-            };
-
-    const narrativeSignal = riskTheme && strongTheme
-        ? `“${strongTheme.label}” is the strongest positive driver at ${strongTheme.positivePct}% positive; “${riskTheme.label}” is the weakest at ${riskTheme.positivePct}% and needs more evidence in messaging.`
-        : 'Themes are evenly balanced across the period; no single narrative dominates the conversation.';
-
-    const contentSignal = topContent.length > 0
-        ? {
-            headline: `${topContent[0].channel} content drives the highest interaction.`,
-            body: `The top item alone carries ${formatCompact(topContent[0].engagement)} interactions across ${formatCompact(topContent[0].reach)} reach.`,
-        }
-        : { headline: 'No interaction data in this period.', body: 'Widen the date range to surface top-performing content.' };
-
-    const peakLine = timeline.peaks.length > 0
-        ? `Attention peaked on ${timeline.peaks.map((p) => p.label).join(', ')}; the strongest day carried ${formatFull(Math.max(...timeline.peaks.map((p) => p.value)))} mentions.`
-        : 'Volume held steady across the period with no pronounced spike.';
-
-    // Prioritised actions, each tied to a figure elsewhere in the document.
-    const actions = [];
-    if (riskChannel && riskChannel.negative >= 15) {
-        actions.push({
-            title: `Respond on ${riskChannel.label}`,
-            body: `${riskChannel.negative}% of ${riskChannel.label} mentions are negative. Deploy the rapid-response playbook.`,
-            owner: 'Issues',
-            due: 'Immediate',
-            color: COLORS.negative,
-            background: COLORS.negativeSoft,
-        });
-    }
-    if (strongestChannel) {
-        actions.push({
-            title: `Own momentum on ${strongestChannel.label}`,
-            body: `${strongestChannel.positive}% positive share. Publish proof points on the channel already working.`,
-            owner: 'Comms',
-            due: '7 days',
-            color: COLORS.positive,
-            background: COLORS.positiveSoft,
-        });
-    }
-    if (riskTheme) {
-        actions.push({
-            title: `Close the “${riskTheme.label}” gap`,
-            body: `${formatFull(riskTheme.mentions)} mentions at ${riskTheme.positivePct}% positive. Answer with local, verifiable evidence.`,
-            owner: 'CSR',
-            due: '72 hrs',
-            color: COLORS.accent,
-            background: COLORS.accentSoft,
-        });
-    }
-    if (topContent.length > 0) {
-        actions.push({
-            title: `Repurpose the top ${topContent[0].channel} asset`,
-            body: 'The highest-performing format should be cut down and pushed across the remaining channels.',
-            owner: 'Digital',
-            due: '14 days',
-            color: COLORS.violet,
-            background: COLORS.violetSoft,
-        });
-    }
-    if (brands.length > 1) {
-        const ranked = [...brands].sort((a, b) => b.netSentiment - a.netSentiment);
-        const position = ranked.findIndex((b) => b.name === lead.name) + 1;
-        actions.push({
-            title: position === 1 ? 'Defend the sentiment lead' : `Close the gap on ${ranked[0].name}`,
-            body: position === 1
-                ? `${lead.name} leads the set on net sentiment. Hold the position with consistent publishing cadence.`
-                : `${ranked[0].name} leads at ${ranked[0].netSentiment > 0 ? '+' : ''}${ranked[0].netSentiment} net sentiment against ${lead.netSentiment > 0 ? '+' : ''}${lead.netSentiment}.`,
-            owner: 'Strategy',
-            due: '30 days',
-            color: COLORS.info,
-            background: COLORS.infoSoft,
-        });
-    }
-
-    const conclusion = brands.length > 1
-        ? `${[...brands].sort((a, b) => b.netSentiment - a.netSentiment)[0].name} leads the compared set on net sentiment.`
-        : verdict;
+    const source = measured.length > 0 ? 'keywords' : 'terms';
+    const themes = measured.length > 0
+        ? measured.sort((a, b) => b.items - a.items)
+        : terms.map((term) => ({ label: term.text, items: term.count, tones: null }));
 
     return {
-        verdict,
-        executive,
-        channelSignal,
-        narrativeSignal,
-        contentSignal,
-        peakLine,
-        actions: actions.slice(0, 4),
-        conclusion,
+        source,
+        rows: themes.slice(0, 5).map((theme) => ({
+            label: displayCase(theme.label, mentions),
+            items: theme.items,
+            positivePct: theme.tones && theme.tones.scored > 0 ? share(theme.tones.positive, theme.tones.scored) : null,
+            // One hue: the bars encode volume only, and a tone colour here would be misread.
+            color: C.blue,
+        })),
+    };
+};
+
+const describeItem = (mention) => {
+    const channel = CHANNEL_BY_TYPE[mention.type];
+    return {
+        title: mention.title,
+        channel: channel?.label || mention.type,
+        isNews: mention.type === 'News',
+        channelColor: channel?.color || C.faint,
+        source: mention.type === 'News' ? (hostOf(mention.url) || 'News') : channel?.label || mention.type,
+        date: validDate(mention.publishedAt)
+            ? new Date(mention.publishedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+            : '—',
+        tone: toneOfMention(mention),
+        views: mention.views || 0,
+        likes: mention.likes || 0,
+        comments: mention.comments || 0,
+        engagement: mention.engagement || 0,
+        url: mention.url,
+    };
+};
+
+// Visibility first: news sites expose no likes or comments, so ranking on actions
+// would bury every article beneath any social post with a single like.
+const byImpact = (a, b) => (b.views - a.views) || (b.engagement - a.engagement);
+const byActions = (a, b) => (b.engagement - a.engagement) || (b.views - a.views);
+
+const buildCompetitors = (brandNames, summaries, mentionsByBrand, colorAt) => {
+    const rows = brandNames.map((name, index) => {
+        const mentions = mentionsByBrand[index] || [];
+        const tone = buildTone(mentions, summaries[index]?.summary || {});
+        return {
+            name,
+            color: colorAt(index),
+            items: mentions.length,
+            tones: countTones(mentions),
+            positivePct: tone.pct.positive,
+            negativePct: tone.pct.negative,
+            net: tone.net,
+            engagement: sumBy(mentions, (m) => m.engagement),
+            views: sumBy(mentions, (m) => m.views),
+        };
+    });
+    const total = sumBy(rows, (row) => row.items);
+    return rows.map((row) => ({ ...row, sov: share(row.items, total) }));
+};
+
+// ---------------------------------------------------------------------------
+// Headlines, takeaways and priorities - one sentence each, all from the counts
+// ---------------------------------------------------------------------------
+
+const buildCopy = ({ brand, tone, channels, groups, geography, publishers, trend, themes, topItems, topSocial, isComparison, competitors }) => {
+    const name = clampText(brand, 28);
+    const total = tone.total;
+    const { news, social } = groups;
+    const dominantLabel = TONE_LABEL[tone.dominant].toLowerCase();
+    const dominantCount = tone.hasCounts ? tone[tone.dominant] : null;
+    const smallSample = total > 0 && total < SMALL_SAMPLE;
+
+    const positiveLeader = news.tones.positive >= social.tones.positive ? news : social;
+    const positiveFromLeader = positiveLeader.tones.positive;
+    const channelsByPositive = [...channels].sort((a, b) => b.tones.positive - a.tones.positive);
+    const topPositiveChannel = channelsByPositive[0];
+    const topVolumeChannel = [...channels].sort((a, b) => b.items - a.items)[0];
+    const negativeChannel = [...channels].sort((a, b) => b.tones.negative - a.tones.negative)[0];
+    const topTheme = themes.rows[0];
+
+    const socialDominant = dominantOf(social.tones);
+    const newsDominant = dominantOf(news.tones);
+
+    // Cover verdict: two or three short factual sentences.
+    const verdictParts = [];
+    if (tone.hasCounts) {
+        verdictParts.push(`${TONE_LABEL[tone.dominant]} coverage led with ${dominantCount} of ${tone.base} scored items.`);
+        if (tone.positive > 0) {
+            verdictParts.push(`${positiveFromLeader} of ${tone.positive} positive items came from ${positiveLeader.label.toLowerCase()}.`);
+        }
+        verdictParts.push(tone.negative > 0
+            ? `${tone.negative} negative ${tone.negative === 1 ? 'item was' : 'items were'} recorded, most on ${negativeChannel.label}.`
+            : 'No negative items were recorded.');
+    } else {
+        verdictParts.push(`No item-level scores were returned; the split shown is derived from the average sentiment score.`);
+    }
+
+    const titles = {
+        brief: tone.hasCounts && tone.positive > 0
+            ? `${positiveLeader.label} drove most of ${name}’s positive coverage`
+            : `${name}’s coverage was mostly ${dominantLabel}`,
+        tone: tone.hasCounts
+            ? `${dominantCount} of ${name}’s ${tone.base} scored mentions were ${dominantLabel}`
+            : `${name}’s coverage was mostly ${dominantLabel}`,
+        channels: tone.hasCounts && tone.positive > 0
+            ? `${topPositiveChannel.tones.positive} of ${name}’s ${tone.positive} positive mentions came from ${topPositiveChannel.label.toLowerCase() === 'x' ? 'X' : topPositiveChannel.label.toLowerCase()}`
+            : `${topVolumeChannel.label} carried ${topVolumeChannel.items} of ${total} mentions`,
+        geography: share(geography.tagged, geography.total) < 50
+            ? `Only ${geography.tagged} of ${geography.total} mentions had usable country tags`
+            : `${geography.rows[0]?.name || 'One market'} led tagged coverage with ${geography.rows[0]?.items || 0} of ${geography.tagged} items`,
+        trend: trend.peak
+            ? `${trend.peak.isFirst && trend.granularity === 'week' ? 'The first week' : trend.peak.label} accounted for ${trend.peak.total} of ${total} mentions`
+            : 'No dated items in this period',
+        narrative: topTheme
+            ? `“${topTheme.label}” led with ${topTheme.items} of ${total} mentions`
+            : 'No repeated themes in this period',
+        content: topItems[0]
+            ? `The most-viewed item drew ${formatViews(topItems[0].views)} views`
+            : 'No recorded engagement in this period',
+        competition: isComparison
+            ? (() => {
+                const bySov = [...competitors].sort((a, b) => b.sov - a.sov)[0];
+                const byNet = [...competitors].sort((a, b) => b.net - a.net)[0];
+                return bySov.name === byNet.name
+                    ? `${clampText(bySov.name, 24)} led both share of voice and net tone`
+                    : `${clampText(bySov.name, 24)} led share of voice; ${clampText(byNet.name, 24)} led net tone`;
+            })()
+            : '',
+    };
+
+    const briefVerdict = {
+        headline: tone.hasCounts && tone.positive > 0
+            ? `Positive coverage came mainly from ${positiveLeader.key === 'news' ? 'news' : 'social'}`
+            : `Coverage was mostly ${dominantLabel}`,
+        body: [
+            !tone.hasCounts ? 'No item-level tone scores were returned, so shares come from the average sentiment score.' : '',
+            !tone.hasCounts ? '' : news.tones.scored > 0 ? `${news.tones[newsDominant]} of ${news.tones.scored} scored online articles were coded ${newsDominant}.` : news.items > 0 ? 'No online news item carried a tone score.' : 'No online news items were matched.',
+            !tone.hasCounts ? '' : social.tones.scored > 0 ? `${social.tones[socialDominant]} of ${social.tones.scored} scored social items were ${socialDominant}.` : social.items > 0 ? 'No social item carried a tone score.' : 'No social items were matched.',
+            smallSample ? `${total} items cannot support a claim of widespread opinion.` : '',
+        ].filter(Boolean).join(' '),
+    };
+
+    const takeaways = {
+        tone: `${social.items > news.items ? 'Social' : 'Online news'} supplied ${Math.max(social.items, news.items)} of ${total} mentions. Net tone was ${signed1(tone.net)} pp.`,
+        channels: `Across the ${social.items} social items, ${formatFull(social.likes)} likes and ${formatFull(social.comments)} comments were recorded on ${formatViews(social.views)} views.`,
+        geography: `${geography.tagged} of ${geography.total} items (${pct1(geography.tagged, geography.total)}) carry a usable country tag${publishers.top[0] ? `; ${publishers.top[0].name} supplied ${publishers.top[0].items} of ${publishers.base} articles` : ''}.`,
+        trend: trend.peak
+            ? `Busiest ${trend.granularity}: ${trend.peak.label} with ${trend.peak.total} items (${pct1(trend.peak.total, total)}). Read the topic mix, not small swings in tone between ${trend.granularity}s.`
+            : 'No dated items to plot.',
+        narrative: themes.rows.length > 1
+            ? `${themes.rows[0].items === themes.rows[1].items
+                ? `“${themes.rows[0].label}” and “${themes.rows[1].label}” each appear in ${themes.rows[0].items} items.`
+                : `“${themes.rows[0].label}” appears in ${themes.rows[0].items} items, “${themes.rows[1].label}” in ${themes.rows[1].items}.`} An item can carry more than one theme.`
+            : 'Themes are counted from item headlines and snippets.',
+        content: (() => {
+            const negatives = topItems.filter((item) => item.tone === 'negative').length;
+            const social = topSocial ? ` Top social item by actions: ${topSocial.channel}, ${formatViews(topSocial.views)} views and ${formatFull(topSocial.engagement)} actions.` : '';
+            return `Ranked by recorded views. ${negatives > 0 ? `${negatives} of ${topItems.length} carry a negative label.` : `None of the ${topItems.length} carries a negative label.`}${social}`;
+        })(),
+        competition: isComparison
+            ? `Share of voice is each brand’s share of the ${sumBy(competitors, (c) => c.items)} items retrieved across the set.`
+            : '',
+    };
+
+    // Priorities: each tied to one figure, shown as a chip beside it.
+    const priorities = [];
+    const newsPos = share(news.tones.positive, news.tones.scored);
+    const socialPos = share(social.tones.positive, social.tones.scored);
+    if (news.tones.scored > 0 && social.tones.scored > 0 && Math.abs(newsPos - socialPos) >= 15) {
+        priorities.push({
+            title: 'Read news and social tone separately',
+            body: `${newsPos > socialPos ? 'News' : 'Social'} runs ${Math.abs(newsPos - socialPos).toFixed(1)} pp more positive. A blended score hides the gap.`,
+            metric: `News ${newsPos.toFixed(1)}% · Social ${socialPos.toFixed(1)}% positive`,
+            color: C.blue,
+        });
+    }
+    priorities.push(!tone.hasCounts ? null : tone.negative > 0
+        ? {
+            title: `Review the ${tone.negative} negative ${tone.negative === 1 ? 'item' : 'items'}`,
+            body: `${negativeChannel.label} holds the most. Route each to its issue owner and keep the original post.`,
+            metric: `${negativeChannel.tones.negative} on ${negativeChannel.label}`,
+            color: C.red,
+        }
+        : {
+            title: 'Keep issue tracking on, even at zero negatives',
+            body: 'Neutral coverage can still flag procedural or legal developments.',
+            metric: '0 negative items',
+            color: C.red,
+        });
+    if (topTheme) {
+        priorities.push({
+            title: `Track “${clampText(topTheme.label, 26)}” as its own stream`,
+            body: 'Follow the leading theme separately so a shift in its tone is caught early.',
+            metric: `${topTheme.items} items · ${topTheme.positivePct === null ? 'unscored' : `${topTheme.positivePct.toFixed(0)}% positive`}`,
+            color: C.green,
+        });
+    }
+    if (topSocial) {
+        priorities.push({
+            title: 'Build on the best-performing social post',
+            body: `Turn the ${topSocial.channel} post into short, shareable formats and track actions by platform.`,
+            metric: `${formatViews(topSocial.views)} views · ${formatFull(topSocial.engagement)} actions`,
+            color: C.orange,
+        });
+    } else {
+        priorities.push({
+            title: 'Open a social channel for the brand',
+            body: 'No social items matched in this period, so there is no audience response to measure.',
+            metric: '0 social items',
+            color: C.orange,
+        });
+    }
+    if (share(geography.tagged, geography.total) < 50) {
+        priorities.push({
+            title: 'Improve location metadata',
+            body: 'Most items carry no usable country tag, so regional reads are not yet reliable.',
+            metric: `${pct1(geography.tagged, geography.total)} tagged`,
+            color: C.purple,
+        });
+    }
+
+    return {
+        verdict: verdictParts.join(' '),
+        briefVerdict,
+        titles,
+        takeaways,
+        priorities: priorities.filter(Boolean).slice(0, 4),
+        smallSample,
     };
 };
 
@@ -466,72 +603,74 @@ export const buildReportModel = ({
     mentionsByBrand = [],
     startDate,
     endDate,
-    colorAt = () => COLORS.positive,
+    colorAt = () => C.green,
     getLocationName,
-    reportType = 'Sentiment intelligence',
 }) => {
-    const brands = brandNames.map((name, index) =>
-        buildBrand(name, index, summaries[index], mentionsByBrand[index] || [], colorAt)
-    );
+    const brand = brandNames[0] || '—';
+    const mentions = mentionsByBrand[0] || [];
+    const summary = summaries[0]?.summary || {};
 
-    const lead = brands[0] || buildBrand('—', 0, {}, [], colorAt);
-    const totalMentions = brands.reduce((sum, brand) => sum + brand.mentions, 0);
-    const totalReach = brands.reduce((sum, brand) => sum + brand.reach, 0);
+    const tone = buildTone(mentions, summary);
+    const channels = buildChannels(mentions, summary);
+    const groups = buildGroups(mentions);
+    const geography = buildGeography(mentions, summaries[0], getLocationName);
+    const publishers = buildPublishers(mentions);
+    const trend = buildTrend(mentions, startDate, endDate);
+    const terms = buildTerms(mentions, brandNames);
+    const themes = buildThemes(summaries[0]?.top_words, mentions, terms);
+    const topItems = [...mentions].sort(byImpact).slice(0, 6).map(describeItem);
+    const socialItems = mentions.filter((m) => CHANNEL_BY_TYPE[m.type]?.group === 'social').sort(byActions);
+    const topSocial = socialItems[0] ? describeItem(socialItems[0]) : null;
+    const isComparison = brandNames.length > 1;
+    const competitors = isComparison ? buildCompetitors(brandNames, summaries, mentionsByBrand, colorAt) : [];
 
-    const withShare = brands.map((brand) => ({
-        ...brand,
-        shareOfVoice: totalMentions > 0 ? (brand.mentions / totalMentions) * 100 : 0,
-        shareOfReach: totalReach > 0 ? (brand.reach / totalReach) * 100 : 0,
-    }));
+    const copy = buildCopy({ brand, tone, channels, groups, geography, publishers, trend, themes, topItems, topSocial, isComparison, competitors });
 
-    const timeline = buildTimeline(withShare, mentionsByBrand);
-    const themes = buildThemes(summaries[0]?.top_words, mentionsByBrand[0] || []);
-    const phrases = buildPhrases(summaries[0]?.top_words);
-    const topContent = buildTopContent(withShare, mentionsByBrand);
-    const regions = buildRegions(summaries[0], getLocationName);
-
-    const leadWithShare = withShare[0] || lead;
-    const narrative = buildNarrative(leadWithShare, withShare, timeline, themes, topContent);
-
-    // Set-wide figures. A comparison report's cover reports on every brand on the
-    // board, so the sentiment split is weighted by each brand's volume rather than
-    // taken from the lead brand alone.
-    const totalEngagement = brands.reduce((sum, brand) => sum + brand.engagement, 0);
-    const weightedTone = (tone) => (totalMentions > 0
-        ? Math.round(brands.reduce((sum, brand) => sum + brand[tone] * brand.mentions, 0) / totalMentions)
-        : 0);
-    const combined = {
-        mentions: totalMentions,
-        reach: totalReach,
-        engagement: totalEngagement,
-        engagementRate: totalReach > 0 ? (totalEngagement / totalReach) * 100 : 0,
-        amplification: totalMentions > 0 ? totalReach / totalMentions : 0,
-        positive: weightedTone('positive'),
-        neutral: weightedTone('neutral'),
-        negative: weightedTone('negative'),
-        netSentiment: weightedTone('positive') - weightedTone('negative'),
-        scoredCount: brands.reduce((sum, brand) => sum + brand.scoredCount, 0),
+    const generatedOn = new Date();
+    const endsToday = validDate(endDate) && startOfDay(endDate).getTime() === startOfDay(generatedOn).getTime();
+    const generatedLabel = generatedOn.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+    const period = {
+        start: startDate,
+        end: endDate,
+        label: periodLabel(startDate, endDate),
+        short: periodLabel(startDate, endDate, true),
+        days: validDate(startDate) && validDate(endDate)
+            ? Math.max(1, Math.round((startOfDay(endDate) - startOfDay(startDate)) / DAY) + 1)
+            : trend.buckets.length,
     };
 
-    const days = startDate && endDate
-        ? Math.max(1, Math.round((new Date(endDate) - new Date(startDate)) / 86_400_000))
-        : timeline.days.length;
-
     return {
-        reportType,
-        generatedOn: new Date(),
-        period: { start: startDate, end: endDate, days },
-        title: brandNames.join('  vs  ') || '—',
-        isComparison: brandNames.length > 1,
-        brands: withShare,
-        lead: leadWithShare,
-        totals: combined,
-        timeline,
+        brand,
+        brands: brandNames,
+        isComparison,
+        generatedOn,
+        period,
+        footer: `ArabyProphet  /  ${clampText(brand, 36)}  /  Sentiment Intelligence  /  ${period.short}`,
+        sourceLine: `Source: ArabyProphet platform data. Generated ${generatedLabel}.${endsToday ? ' Final day may be partial.' : ''}`,
+        tone,
+        channels,
+        groups,
+        geography,
+        publishers,
+        trend,
+        terms,
         themes,
-        phrases,
-        topContent,
-        regions,
-        narrative,
+        topItems,
+        competitors,
+        copy,
+        method: {
+            retrieved: mentions.length,
+            reported: summary.total_mentions || 0,
+            scored: tone.scored,
+            dated: mentions.length - trend.undated,
+            located: geography.basis === 'items' ? geography.tagged : 0,
+            withActions: mentions.filter((m) => (m.engagement || 0) > 0).length,
+            publishers: publishers.unique,
+            activeChannels: channels.filter((c) => c.items > 0).length,
+            evidence: [...mentions].sort(byImpact).slice(0, 4).map(describeItem),
+            views: sumBy(mentions, (m) => m.views),
+            actions: sumBy(mentions, (m) => m.engagement),
+        },
     };
 };
 
