@@ -26,6 +26,7 @@ import ComparativeReportDocument from './report/ComparativeReportDocument'
 import buildComparativeModel from './report/buildComparativeModel'
 import buildComparativePayload, { COMPARATIVE_REPORT_TYPE } from './report/comparativePayload'
 import { SLIDE_PDF_PAGE, SLIDE_WIDTH, slugify } from './report/reportTheme'
+import { screenSources } from '../../../utils/brandRelevance'
 import exportReportPdf from '../../../utils/exportReportPdf'
 import exportPagePdf from '../../../utils/exportPagePdf'
 
@@ -76,6 +77,14 @@ const CHANNEL_TYPES = [
     { key: 'youtube', type: 'Youtube' },
     { key: 'linkedin', type: 'Linkedin' },
 ];
+
+// Every source in one brand's API payload, in one normalised shape.
+const mentionsOf = (payload) => {
+    const sources = payload?.sources || {};
+    return CHANNEL_TYPES.flatMap(({ key, type }) =>
+        (sources[key] || []).map(item => normaliseSource(item, type))
+    ).filter(mention => mention.url);
+};
 
 // Every source the API accepts, sent when the filter is on "All sources".
 const ALL_SOURCES = ['youtube', 'news', 'twitter', 'linkedin'];
@@ -193,7 +202,19 @@ const Compare = ({ search, setSearchList, initialRange }) => {
         if (activeBrandIndex > brands.length - 1) setActiveBrandIndex(0)
     }, [brands, activeBrandIndex])
 
-    const summaryAt = useCallback((index) => summaries[index] || {}, [summaries])
+    // Each brand's payload with the sources that do not name it taken out and the
+    // API's totals corrected to match (see brandRelevance). Everything below - the
+    // board, Export Analysis and the generated reports - reads this, never the raw
+    // response.
+    const screened = useMemo(
+        () => brands.map((brand, index) =>
+            screenSources(summaries[index] || {}, [brand, responseKeys.current.get(brand.toLowerCase())])
+        ),
+        [brands, summaries]
+    );
+    const screenedSummaries = useMemo(() => screened.map(entry => entry.payload), [screened]);
+
+    const summaryAt = useCallback((index) => screenedSummaries[index] || {}, [screenedSummaries])
     const summary1 = summaryAt(0)
     const hasCompare = brands.length > 1
 
@@ -325,12 +346,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
 
     // Every source the API returned, per brand, in one normalised shape.
     const mentionsByBrand = useMemo(
-        () => brands.map((_, index) => {
-            const sources = summaryAt(index).sources || {};
-            return CHANNEL_TYPES.flatMap(({ key, type }) =>
-                (sources[key] || []).map(item => normaliseSource(item, type))
-            ).filter(mention => mention.url);
-        }),
+        () => brands.map((_, index) => mentionsOf(summaryAt(index))),
         [brands, summaryAt]
     );
 
@@ -859,13 +875,13 @@ const Compare = ({ search, setSearchList, initialRange }) => {
 
     const reportModel = useMemo(() => buildReportModel({
         brands,
-        summaries,
+        summaries: screenedSummaries,
         mentionsByBrand,
         startDate,
         endDate,
         colorAt,
         getLocationName,
-    }), [brands, summaries, mentionsByBrand, startDate, endDate]);
+    }), [brands, screenedSummaries, mentionsByBrand, startDate, endDate]);
 
     // Export Analysis: the page exactly as it is on screen, charts and all.
     const handleDownloadPDF = async () => {
@@ -914,7 +930,13 @@ const Compare = ({ search, setSearchList, initialRange }) => {
         // whose request failed has nothing to compare, so it is left out of the report.
         const keyOf = (brand) => responseKeys.current.get(brand.toLowerCase()) || brand.toLowerCase();
         const compared = brands
-            .map((brand, index) => ({ brand, key: keyOf(brand), summary: summaryAt(index), mentions: mentionsByBrand[index] || [] }))
+            // Screened payloads: the report service never sees sources that do not name the brand.
+            .map((brand, index) => ({
+                brand,
+                key: keyOf(brand),
+                summary: summaryAt(index),
+                mentions: mentionsByBrand[index] || [],
+            }))
             .filter((entry) => Object.keys(entry.summary).length > 0);
 
         const comparative = reportType.value === COMPARATIVE_REPORT_TYPE;
@@ -933,7 +955,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
         try {
             const payload = comparative
                 ? buildComparativePayload(leadKey, compared)
-                : buildReputationPayload(leadKey, summary);
+                : buildReputationPayload(leadKey, compared[0].summary);
             const res = await api.post(appUrls?.REPORTS_URL, payload);
             const model = comparative
                 ? buildComparativeModel({
@@ -945,7 +967,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
                     response: res?.data,
                     ...period,
                 })
-                : buildReputationModel({ brand: search, summary, mentions: mentionsByBrand[0] || [], response: res?.data, ...period });
+                : buildReputationModel({ brand: search, summary: compared[0].summary, mentions: compared[0].mentions, response: res?.data, ...period });
 
             if (!model.hasReport) {
                 toast.error(res?.data?.message || 'The report service returned no report content. Please try again.');

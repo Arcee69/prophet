@@ -797,7 +797,7 @@ const PrioritiesSlide = ({ model, logo, index, total }) => (
 export const MethodSlide = ({ model, logo, index, total }) => {
     const { method, tone } = model;
     const stats = [
-        { label: 'Items retrieved', value: formatFull(method.retrieved) },
+        { label: 'Items analysed', value: formatFull(method.retrieved) },
         { label: 'Platform-reported total', value: method.reported ? formatFull(method.reported) : '—' },
         { label: 'Items with a tone score', value: `${formatFull(method.scored)}  ·  ${pct1(method.scored, method.retrieved)}` },
         { label: 'Dated items', value: `${formatFull(method.dated)}  ·  ${pct1(method.dated, method.retrieved)}` },
