@@ -10,7 +10,7 @@ import buildReputationModel, { formatPeriod, unwrapReport } from '../../Sentimen
 import ComparativeReportDocument from '../../Sentiment/components/report/ComparativeReportDocument'
 import buildComparativeModel, { displayNameOf, unwrapComparative } from '../../Sentiment/components/report/buildComparativeModel'
 import { COMPARATIVE_REPORT_TYPE } from '../../Sentiment/components/report/comparativePayload'
-import { slugify } from '../../Sentiment/components/report/reportTheme'
+import { SLIDE_PDF_PAGE, SLIDE_WIDTH, slugify } from '../../Sentiment/components/report/reportTheme'
 import exportReportPdf from '../../../utils/exportReportPdf'
 
 // Rows carry the written report as JSON rather than a stored file, so the PDF is
@@ -98,6 +98,9 @@ const MyReports = () => {
             id: item.id,
             model,
             Document: comparative ? ComparativeReportDocument : ReputationReportDocument,
+            // The competitive edition is a 16:9 slide deck; reputation is A4.
+            width: comparative ? SLIDE_WIDTH : 794,
+            page: comparative ? SLIDE_PDF_PAGE : undefined,
             fileName: comparative
                 ? `${slugify(model.title || 'report')}-competitive-intelligence-report.pdf`
                 : `${slugify(model.brand || 'report')}-reputation-intelligence-report.pdf`
@@ -114,7 +117,10 @@ const MyReports = () => {
 
         const run = async () => {
             try {
-                await exportReportPdf(reportDocRef.current, { fileName: exportJob.fileName })
+                await exportReportPdf(reportDocRef.current, {
+                    fileName: exportJob.fileName,
+                    ...(exportJob.page ? { page: exportJob.page } : {}),
+                })
                 toast.success('Report downloaded successfully')
             } catch (error) {
                 console.error('Report export failed', error)
@@ -272,7 +278,7 @@ const MyReports = () => {
             {exportJob && (
                 <div
                     aria-hidden='true'
-                    style={{ position: 'absolute', left: '-20000px', top: 0, width: 794, pointerEvents: 'none' }}
+                    style={{ position: 'absolute', left: '-20000px', top: 0, width: exportJob.width, pointerEvents: 'none' }}
                 >
                     <exportJob.Document ref={reportDocRef} model={exportJob.model} logo={Logo} />
                 </div>

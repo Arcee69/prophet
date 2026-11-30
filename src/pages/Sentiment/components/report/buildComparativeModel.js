@@ -1,44 +1,56 @@
-import { REPUTATION_COLORS as C } from './reportTheme';
-import { CHANNEL_META, channelIdOf, formatPeriod, levelOf, toneLabel } from './buildReputationModel';
+import { DECK_COLORS as C, clampText, formatFull } from './reportTheme';
+import { channelIdOf, levelOf } from './buildReputationModel';
+import {
+    CHANNELS,
+    TONES,
+    TONE_LABEL,
+    buildTerms,
+    buildThemes,
+    buildTrend,
+    byActions,
+    countTones,
+    describeItem,
+    dominantOf,
+    formatViews,
+    pct1,
+    periodLabel,
+    share,
+    signed1,
+    startOfDay,
+    sumBy,
+    validDate,
+} from './buildReportModel';
 
-// Turns the Comparative Intelligence API response, plus the board's own sentiment
-// payloads, into the shape ComparativeReportDocument renders.
+// Turns a Competitive Intelligence report into the slide deck ComparativeReportDocument
+// renders.
 //
-// The response (`{ success, report_type, data }`) names a lead brand and its
-// competitors by the keys they were sent under ("nnpc", "dangote"). Measured figures
-// prefer the response and fall back to the board's uncapped payload, so a figure the
-// service leaves null (engagement, share of voice) is still filled where the board
-// has it. Written analysis only ever comes from the response: a section it does not
-// supply is left empty and its page is dropped from the document.
+// Two sources, in order of preference:
+//  - The board's own items (`mentionsByBrand`), when the report is generated from
+//    the Sentiment board. Every figure is then counted, and the weekly trend, top
+//    themes, top posts and repost check are available.
+//  - The report service's response alone, when a saved report is rebuilt on My
+//    Reports. Per-brand and per-channel totals and tone shares come from the
+//    response; slides that need item-level data are dropped.
 //
-// Saved reports (My Reports) are rebuilt from the response alone, so every figure
-// must also hold up without `summaries`.
+// The service's written recommendations feed the priorities slide. Everything else
+// is counted, and slide headlines are generated from the counts.
 
-// Lead brand first, then competitors in the order the service listed them.
-const BRAND_PALETTE = [
-    { color: C.green, soft: C.greenSoft, line: C.greenLine },
-    { color: C.orange, soft: C.orangeSoft, line: C.orangeLine },
-    { color: C.blue, soft: C.blueSoft, line: C.blueLine },
-    { color: C.red, soft: C.redSoft, line: C.redLine },
-];
+const BRAND_COLORS = [C.green, C.blue, C.orange, C.magenta];
+const SOCIAL_TYPES = ['Twitter', 'Youtube', 'Linkedin'];
+const CHANNEL_ID = { News: 'news', Twitter: 'twitter', Youtube: 'youtube', Linkedin: 'linkedin' };
 
 // ---------------------------------------------------------------------------
 // Readers
 // ---------------------------------------------------------------------------
 
 const list = (value) => (Array.isArray(value) ? value : []);
-
 const str = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '');
-
 const strings = (value, limit) => list(value).map(str).filter(Boolean).slice(0, limit);
-
 const number = (value) => {
     if (value === null || value === undefined || value === '') return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
 };
-
-const capitalize = (value) => value.replace(/^\w/, (char) => char.toUpperCase());
 
 // "nnpc", "NNPC " and "access_bank" all name the same brand as the board's input.
 const normKey = (value) => str(value).toLowerCase().replace(/[\s_-]+/g, '');
@@ -58,17 +70,6 @@ export const unwrapComparative = (body) => {
     return data.executive_summary || data.competitive_overview ? data : null;
 };
 
-// "The overall sentiment was classified as neutral." The service's classification
-// uses wider bands than toneLabel, so its own verdict is preferred when stated.
-const classifiedAs = (text) => {
-    const match = str(text).match(/classified as (positive|neutral|negative|mixed)/i);
-    return match ? capitalize(match[1].toLowerCase()) : '';
-};
-
-// ---------------------------------------------------------------------------
-// Brands
-// ---------------------------------------------------------------------------
-
 const brandKeysOf = (report, boardKeys) => {
     const meta = report.report_metadata || {};
     const overview = report.competitive_overview || {};
@@ -86,284 +87,433 @@ const brandKeysOf = (report, boardKeys) => {
     named.forEach((key) => {
         if (key && !keys.some((existing) => sameKey(existing, key))) keys.push(key);
     });
-    return keys.filter(Boolean).slice(0, BRAND_PALETTE.length);
+    return keys.filter(Boolean).slice(0, BRAND_COLORS.length);
 };
 
-// One figure from a chart_data series, e.g. chartValue(report, 'visibility_comparison', 'reach', 'nnpc').
+// One figure from a chart_data series, e.g. chartValue(report, 'visibility_comparison', 'mentions', 'nnpc').
 const chartValue = (report, series, metric, key) => number(
     list(report.chart_data?.[series]).find(
         (item) => sameKey(item?.brand, key) && str(item?.metric).toLowerCase() === metric
     )?.value
 );
 
-// Engagement is summed from the channel records; null when no channel reports it. A
-// channel with no mentions contributes nothing, whatever engagement it carries.
-const summaryEngagement = (totals) => {
-    const values = Object.values(CHANNEL_META)
-        .filter((meta) => number(totals?.[meta.key]?.mentions) > 0)
-        .map((meta) => number(totals?.[meta.key]?.engagement))
-        .filter((value) => value !== null);
-    return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) : null;
+// The service sends shares as fractions or as percentages; either way, to percent.
+const responseShares = (report, key) => {
+    const row = list(report.sentiment_comparison).find((item) => sameKey(item?.brand, key)) || {};
+    const values = ['positive_share', 'neutral_share', 'negative_share'].map((field) => number(row[field]));
+    if (values.some((value) => value === null)) return null;
+    const total = values[0] + values[1] + values[2];
+    if (total <= 0) return null;
+    const [positive, neutral, negative] = values.map((value) => (value / total) * 100);
+    return { positive, neutral, negative };
 };
 
-const buildBrands = (report, keys, boardByKey) => {
-    const brands = keys.map((key, index) => {
-        const board = boardByKey(key);
-        const totals = board?.summary?.summary || {};
-        const sentimentRow = list(report.sentiment_comparison).find((item) => sameKey(item?.brand, key)) || {};
+// Explicit reposts: an X item whose text opens with "RT @".
+const isRepost = (mention) => mention.type === 'Twitter' && /^\s*RT\s+@/i.test(`${mention.title || ''} ${mention.description || ''}`);
 
-        const sentiment = number(sentimentRow.average_sentiment)
-            ?? chartValue(report, 'sentiment_comparison', 'average sentiment', key)
-            ?? number(totals.average_score);
-        const interpretation = str(sentimentRow.interpretation);
-        const shares = ['positive_share', 'neutral_share', 'negative_share'].map((field) => number(sentimentRow[field]));
+const tonePctOf = (tones) => (tones.scored > 0
+    ? Object.fromEntries(TONES.map((tone) => [tone, share(tones[tone], tones.scored)]))
+    : null);
 
-        return {
-            key,
-            name: board?.name || displayNameOf(key),
-            lead: index === 0,
-            ...BRAND_PALETTE[index],
-            mentions: chartValue(report, 'visibility_comparison', 'mentions', key)
-                ?? number(sentimentRow.sample_size)
-                ?? number(totals.total_mentions)
-                ?? 0,
-            reach: chartValue(report, 'visibility_comparison', 'reach', key)
-                ?? number(totals.total_reach ?? totals.estimated_reach),
-            engagement: chartValue(report, 'engagement_comparison', 'engagement', key) ?? summaryEngagement(totals),
-            reportedShare: chartValue(report, 'share_of_voice_comparison', 'share of voice', key),
-            sentiment,
-            sentimentLabel: capitalize(str(totals.overall_sentiment).toLowerCase())
-                || classifiedAs(interpretation)
-                || toneLabel(sentiment),
-            split: shares.every((value) => value !== null)
-                ? { positive: shares[0], neutral: shares[1], negative: shares[2] }
-                : null,
-            interpretation,
-        };
-    });
+// ---------------------------------------------------------------------------
+// Brands
+// ---------------------------------------------------------------------------
 
-    // Share of voice is the service's figure when it sends one, otherwise each
-    // brand's share of all mentions across the compared set.
-    const mentionTotal = brands.reduce((sum, brand) => sum + brand.mentions, 0);
-    return brands.map((brand) => ({
-        ...brand,
-        share: brand.reportedShare ?? (mentionTotal > 0 ? (brand.mentions / mentionTotal) * 100 : null),
-        shareModelled: brand.reportedShare === null,
+const brandFromItems = ({ mentions, summary, report, key, brandNames, startDate, endDate }) => {
+    const channels = Object.fromEntries(CHANNELS.map((channel) => {
+        const items = mentions.filter((m) => m.type === channel.type);
+        return [channel.type, {
+            items: items.length,
+            views: sumBy(items, (m) => m.views),
+            actions: sumBy(items, (m) => m.engagement),
+        }];
     }));
+    const social = mentions.filter((m) => SOCIAL_TYPES.includes(m.type));
+    // The rate uses only posts that recorded views, so a post with likes but no view
+    // count cannot inflate it.
+    const rated = social.filter((m) => m.views > 0);
+    const ratedViews = sumBy(rated, (m) => m.views);
+    const tones = countTones(mentions);
+    const tonePct = tonePctOf(tones) || responseShares(report, key);
+    const topItems = [...mentions].sort(byActions).slice(0, 2).map(describeItem);
+
+    return {
+        source: 'items',
+        mentions: mentions.length,
+        channels,
+        newsViews: channels.News.views,
+        socialViews: sumBy(social, (m) => m.views),
+        actions: sumBy(social, (m) => m.engagement),
+        likes: sumBy(social, (m) => m.likes),
+        comments: sumBy(social, (m) => m.comments),
+        rate: ratedViews > 0 ? (sumBy(rated, (m) => m.engagement) / ratedViews) * 100 : null,
+        rateActions: sumBy(rated, (m) => m.engagement),
+        tones: tones.scored > 0 ? tones : null,
+        tonePct,
+        net: tonePct ? tonePct.positive - tonePct.negative : null,
+        reposts: mentions.filter(isRepost).length,
+        trend: buildTrend(mentions, startDate, endDate),
+        themes: buildThemes(summary?.top_words, mentions, buildTerms(mentions, brandNames)).rows.slice(0, 3),
+        topItem: topItems[0] || null,
+        topItems,
+        coverage: {
+            scored: tones.scored,
+            dated: mentions.filter((m) => validDate(m.publishedAt)).length,
+            withActions: mentions.filter((m) => (m.engagement || 0) > 0).length,
+        },
+    };
 };
 
-const leaderBy = (brands, field) => {
-    const ranked = brands.filter((brand) => brand[field] !== null && brand[field] > 0);
-    if (ranked.length === 0) return null;
-    return ranked.reduce((best, brand) => (brand[field] > best[field] ? brand : best));
-};
-
-// ---------------------------------------------------------------------------
-// Channels
-// ---------------------------------------------------------------------------
-
-const channelMetrics = (metrics) => ({
-    mentions: number(metrics?.mentions),
-    reach: number(metrics?.reach),
-    engagement: number(metrics?.engagement),
-    sentiment: number(metrics?.average_sentiment),
-});
-
-const buildChannels = (report, brands, boardByKey) => {
+const brandFromResponse = ({ report, key, lead }) => {
     const rows = list(report.channel_comparison);
+    const channels = Object.fromEntries(CHANNELS.map((channel) => {
+        const row = rows.find((item) => channelIdOf(item?.channel) === CHANNEL_ID[channel.type]) || {};
+        const metrics = lead
+            ? row.lead_brand_metrics
+            : list(row.competitor_metrics).find((item) => sameKey(item?.brand, key))?.metrics;
+        return [channel.type, {
+            items: number(metrics?.mentions) ?? 0,
+            views: number(metrics?.reach) ?? 0,
+            actions: number(metrics?.engagement) ?? 0,
+        }];
+    }));
+    const channelMentions = sumBy(Object.values(channels), (c) => c.items);
+    const socialViews = sumBy(SOCIAL_TYPES, (type) => channels[type].views);
+    const actions = sumBy(SOCIAL_TYPES, (type) => channels[type].actions);
+    const tonePct = responseShares(report, key);
+    const sample = number(list(report.sentiment_comparison).find((item) => sameKey(item?.brand, key))?.sample_size);
 
-    return Object.entries(CHANNEL_META)
-        .map(([id, meta]) => {
-            // With several keywords the service repeats a channel per keyword; the
-            // brand-level comparison is the first one it lists.
-            const row = rows.find((item) => channelIdOf(item?.channel) === id) || {};
-            const competitorRows = list(row.competitor_metrics);
-
-            const byBrand = brands.map((brand) => {
-                const reported = brand.lead
-                    ? channelMetrics(row.lead_brand_metrics)
-                    : channelMetrics(competitorRows.find((item) => sameKey(item?.brand, brand.key))?.metrics);
-                const stats = boardByKey(brand.key)?.summary?.summary?.[meta.key] || {};
-
-                return {
-                    brand,
-                    mentions: reported.mentions ?? number(stats.mentions) ?? 0,
-                    reach: reported.reach ?? number(stats.reach),
-                    engagement: reported.engagement ?? number(stats.engagement),
-                    sentiment: reported.sentiment ?? number(stats.average_score),
-                };
-            });
-
-            return { id, label: meta.label, color: meta.color, text: meta.text, analysis: str(row.analysis), byBrand };
-        })
-        .filter((channel) => channel.byBrand.some((entry) => entry.mentions > 0));
+    return {
+        source: 'response',
+        mentions: chartValue(report, 'visibility_comparison', 'mentions', key) ?? sample ?? channelMentions,
+        channels,
+        newsViews: channels.News.views,
+        socialViews,
+        actions,
+        likes: null,
+        comments: null,
+        rate: socialViews > 0 ? (actions / socialViews) * 100 : null,
+        rateActions: actions,
+        tones: null,
+        tonePct,
+        net: tonePct ? tonePct.positive - tonePct.negative : null,
+        reposts: null,
+        trend: null,
+        themes: [],
+        topItem: null,
+        topItems: [],
+        coverage: null,
+    };
 };
 
-// ---------------------------------------------------------------------------
-// Written analysis
-// ---------------------------------------------------------------------------
-
-const finding = (item) => ({
-    title: str(item?.title),
-    body: str(item?.description),
-    evidence: strings(item?.evidence, 2),
-});
-
-const findings = (value, limit) => list(value).map(finding).filter((item) => item.title).slice(0, limit);
-
-// "High" / "Medium" / "Low", or a plain rank. Words sort ahead of unranked items.
-const priorityRank = (value) => {
-    const rank = number(value);
-    if (rank !== null) return rank;
-    return { high: 1, medium: 2, low: 3 }[levelOf(value)];
+const rankOf = (brands, brand, field) => {
+    const ranked = brands.filter((b) => b.matched && b[field] !== null).sort((a, b) => b[field] - a[field]);
+    const index = ranked.findIndex((b) => b.key === brand.key);
+    return { rank: index === -1 ? null : index + 1, of: ranked.length, leader: ranked[0] || null };
 };
 
-const hostOf = (url) => {
-    try {
-        return new URL(url).hostname.replace(/^www\./, '');
-    } catch {
-        return '';
+const ORDINALS = ['first', 'second', 'third', 'fourth'];
+
+// ---------------------------------------------------------------------------
+// Copy - one sentence per slide, all from the counts
+// ---------------------------------------------------------------------------
+
+const buildCopy = ({ lead, matched, unmatched, totals, ranks, reposts, itemsMode, recommendations }) => {
+    const L = clampText(lead.name, 26);
+    const name = (brand) => clampText(brand.name, 22);
+    const mentionLeader = ranks.mentions.leader;
+    const actionLeader = ranks.actions.leader;
+    const unmatchedNames = unmatched.map(name).join(', ');
+    const unmatchedLine = unmatched.length
+        ? `${unmatchedNames} had no matches and cannot be ranked.`
+        : '';
+    const ofMatched = `${ranks.mentions.rank ? ORDINALS[ranks.mentions.rank - 1] || `#${ranks.mentions.rank}` : 'unranked'} of ${matched.length}`;
+
+    const verdict = [
+        mentionLeader ? `${name(mentionLeader)} led the captured benchmark with ${lead.key === mentionLeader.key ? lead.mentionShare.toFixed(1) : mentionLeader.mentionShare.toFixed(1)}% of mentions.` : '',
+        mentionLeader && lead.key !== mentionLeader.key ? `${L} placed ${ofMatched} at ${lead.mentionShare.toFixed(1)}%.` : '',
+        reposts && Math.abs(reposts.leadShare - lead.mentionShare) >= 0.5
+            ? `Excluding explicit X reposts moves ${L} to ${reposts.leadShare.toFixed(1)}%.`
+            : '',
+        unmatchedLine,
+    ].filter(Boolean).join(' ');
+
+    const sameLeader = mentionLeader && actionLeader && mentionLeader.key === actionLeader.key;
+    const leadersLine = !mentionLeader
+        ? 'No brand in the set had matched coverage'
+        : sameLeader
+            ? `${name(mentionLeader)} led in mentions and recorded social actions`
+            : actionLeader
+                ? `${name(mentionLeader)} led mentions; ${name(actionLeader)} led social actions`
+                : `${name(mentionLeader)} led in mentions`;
+
+    const toneBrands = matched.filter((b) => b.tonePct);
+    const dominants = toneBrands.map((b) => dominantOf(b.tonePct));
+    const bestNet = [...toneBrands].sort((a, b) => b.net - a.net)[0];
+    const toneTitle = toneBrands.length > 1 && dominants.every((d) => d === dominants[0])
+        ? `${TONE_LABEL[dominants[0]]} coverage led for all ${toneBrands.length} matched brands`
+        : bestNet
+            ? `${name(bestNet)} had the strongest net tone at ${signed1(bestNet.net)} pp`
+            : 'Tone was not scored for this set';
+
+    const leadTheme = lead.themes[0];
+    const topPost = [...matched].map((b) => ({ brand: b, item: b.topItem })).filter((x) => x.item)
+        .sort((a, b) => byActions(a.item, b.item))[0];
+    const peakLabel = lead.trend?.peak
+        ? (lead.trend.peak.isFirst && lead.trend.granularity === 'week' ? 'the first week' : lead.trend.peak.label)
+        : '';
+
+    const titles = {
+        brief: leadersLine,
+        share: `${L} accounted for ${lead.mentionShare.toFixed(1)}% of captured peer mentions`,
+        trend: lead.trend?.peak && lead.mentions > 0
+            ? `${L} recorded ${lead.trend.peak.total} of its ${lead.mentions} mentions in ${peakLabel}`
+            : `${L}’s channel mix across ${lead.mentions} mentions`,
+        channelsOnly: `${L} recorded ${lead.mentions} mentions across ${CHANNELS.filter((c) => lead.channels[c.type].items > 0).length} channels`,
+        visibility: itemsMode
+            ? `${L} recorded ${formatViews(lead.socialViews)} social views`
+            : `${L} reported a social reach of ${formatViews(lead.socialViews)}`,
+        tone: toneTitle,
+        narrative: leadTheme
+            ? `“${clampText(leadTheme.label, 28)}” drove ${leadTheme.items} of ${L}’s ${lead.mentions} mentions`
+            : 'Leading themes by brand',
+        examples: topPost && topPost.item.engagement > 0
+            ? `${name(topPost.brand)}’s top captured ${topPost.item.channel} post drew ${formatFull(topPost.item.likes)} likes`
+            : 'Highest-response item for each brand',
+        positioning: reposts && Math.abs(reposts.leadShare - lead.mentionShare) >= 0.5
+            ? `${L}’s mention share ${reposts.leadShare > lead.mentionShare ? 'rose' : 'fell'} after excluding X reposts`
+            : `${L} holds ${lead.mentionShare.toFixed(1)}% of mentions and ${lead.actionShare.toFixed(1)}% of actions`,
+        priorities: recommendations.length
+            ? 'Priorities from this period’s benchmark'
+            : 'Monitoring priorities from this period’s benchmark',
+    };
+
+    const readout = {
+        headline: leadersLine,
+        body: [
+            mentionLeader && lead.key !== mentionLeader.key
+                ? `${L} placed ${ofMatched} among brands with matches, at ${lead.mentionShare.toFixed(1)}% of mentions and ${lead.actionShare.toFixed(1)}% of social actions.`
+                : mentionLeader ? `${L} led the set at ${lead.mentionShare.toFixed(1)}% of mentions and ${lead.actionShare.toFixed(1)}% of social actions.` : '',
+            unmatched.length ? `${unmatchedNames} returned no matched items; a separate query is needed before a full comparison.` : '',
+        ].filter(Boolean).join(' '),
+    };
+
+    const leadRate = lead.rate;
+    const takeaways = {
+        share: `${L} holds ${lead.mentionShare.toFixed(1)}% of mentions, ${lead.socialViewShare.toFixed(1)}% of social ${itemsMode ? 'views' : 'reach'} and ${lead.actionShare.toFixed(1)}% of social actions.`,
+        trend: lead.trend?.peak
+            ? `${L} recorded ${lead.trend.peak.total} of ${lead.mentions} mentions in ${lead.trend.peak.label}. On a common peer scale, small weekly counts sit near the baseline.`
+            : `Channel shares use each brand’s own mentions as the base.`,
+        visibility: `${itemsMode ? `${L} had ${formatViews(lead.socialViews)} social views` : `${L}’s social reach was ${formatViews(lead.socialViews)}`} (${lead.socialViewShare.toFixed(1)}% of ${formatViews(totals.socialViews)}).${leadRate === null ? '' : ` Its ${leadRate.toFixed(2)}% action rate rests on ${plural(lead.rateActions, 'action')}.`}`,
+        tone: lead.tones && lead.tones.negative === 0 && lead.mentions < 30
+            ? `${L} had no coded negatives, but with ${lead.mentions} items it should not be read as safer than a larger peer sample.`
+            : `Net tone is positive share minus negative share; compare it alongside each brand’s item count.`,
+        narrative: unmatched.length
+            ? `${unmatchedNames} has no matched items, so topic share is unavailable for ${unmatched.length === 1 ? 'that peer' : 'those peers'}.`
+            : 'Each brand’s themes use its own item base, so shares are comparable within a brand, not across brands.',
+        examples: topPost
+            ? `The highest-response ${L} item drew ${formatViews(lead.topItem?.views || 0)} views and ${plural(lead.topItem?.engagement || 0, 'action')}.`
+            : '',
+        positioning: reposts
+            ? `Explicit X reposts make up ${pct1(reposts.total, totals.mentions)} of captured mentions; report repost-inclusive and original-post shares side by side.`
+            : 'Positions show share of the captured set, not change over time.',
+    };
+
+    return { verdict, readout, titles, takeaways };
+};
+
+const plural = (n, word) => `${formatFull(n)} ${word}${n === 1 ? '' : 's'}`;
+
+// Recommendations from the service, highest priority first; data-driven fallback.
+const buildPriorities = ({ report, lead, ranks, unmatched, reposts, matched }) => {
+    const rank = (value) => number(value) ?? { high: 1, medium: 2, low: 3 }[levelOf(value)];
+    const colorOf = { 1: C.red, 2: C.orange, 3: C.blue };
+    const fromService = list(report.strategic_recommendations)
+        .map((item, order) => ({
+            order,
+            rank: rank(item?.priority),
+            title: str(item?.recommendation),
+            body: str(item?.rationale) || str(item?.competitive_context),
+            metric: str(item?.success_measure) || str(item?.priority),
+        }))
+        .filter((item) => item.title)
+        .sort((a, b) => (a.rank - b.rank) || (a.order - b.order))
+        .slice(0, 4)
+        .map((item) => ({
+            title: clampText(item.title, 64),
+            body: clampText(item.body, 150),
+            metric: clampText(item.metric, 34),
+            color: colorOf[item.rank] || C.blue,
+        }));
+    if (fromService.length > 0) return { items: fromService, source: 'service' };
+
+    const items = [];
+    if (unmatched.length) {
+        items.push({
+            title: `Rebuild the ${clampText(unmatched.map((b) => b.name).join(' and '), 30)} query`,
+            body: 'Run it with confirmed aliases and the same date and channel scope. No match is not proof of no coverage.',
+            metric: '0 matched items',
+            color: C.blue,
+        });
     }
+    const leader = ranks.mentions.leader;
+    if (leader && leader.key !== lead.key) {
+        items.push({
+            title: `Close the mention gap to ${clampText(leader.name, 24)}`,
+            body: 'Benchmark against technical and project-milestone coverage, not only transaction spikes.',
+            metric: `${lead.mentionShare.toFixed(1)}% vs ${leader.mentionShare.toFixed(1)}%`,
+            color: C.green,
+        });
+    }
+    const bestRate = [...matched].filter((b) => b.rate !== null).sort((a, b) => b.rate - a.rate)[0];
+    if (bestRate && lead.rate !== null && bestRate.key !== lead.key) {
+        items.push({
+            title: 'Lift response per view',
+            body: 'Turn the best-performing posts into short, shareable formats and track actions by platform.',
+            metric: `${lead.rate.toFixed(2)}% vs ${bestRate.rate.toFixed(2)}%`,
+            color: C.orange,
+        });
+    }
+    if (reposts) {
+        items.push({
+            title: 'Publish original and repost volumes separately',
+            body: 'Repost volume moves the benchmark; report both so leadership sees distribution and response apart.',
+            metric: `${lead.mentionShare.toFixed(1)}% → ${reposts.leadShare.toFixed(1)}%`,
+            color: C.purple,
+        });
+    }
+    return { items: items.slice(0, 4), source: 'data' };
 };
-
-const definitionsFor = ({ channelNames, shareModelled }) => [
-    { label: 'Mentions', body: `Public items captured for each brand across ${channelNames} during the period.` },
-    { label: 'Reported reach', body: 'Potential audience exposure from source and account-level estimates; not unique people.' },
-    {
-        label: 'Share of voice',
-        body: shareModelled
-            ? 'Each brand’s share of all mentions across the compared brands in this report.'
-            : 'Share of the compared conversation attributed to each brand by the report service.',
-    },
-    { label: 'Engagement', body: 'Interactions reported by the channels. Shown only where the source supplies it.' },
-    { label: 'Average sentiment', body: 'Machine-assisted score from -1 to +1, read with narrative context and channel mix.' },
-    { label: 'Lead brand', body: 'The brand the report is written for; every implication and recommendation is from its position.' },
-];
 
 // ---------------------------------------------------------------------------
 
 // `brands` and `brandKeys` are the board's display names and the keys the sentiment
-// API returned them under, in board order; `summaries` holds each brand's payload.
-export const buildComparativeModel = ({ brands = [], brandKeys = [], summaries = [], response, startDate, endDate }) => {
+// API returned them under; `summaries` and `mentionsByBrand` are in the same order.
+// All four are empty when a saved report is rebuilt from its response alone.
+export const buildComparativeModel = ({
+    brands: boardNames = [],
+    brandKeys = [],
+    summaries = [],
+    mentionsByBrand = [],
+    response,
+    startDate,
+    endDate,
+}) => {
     const report = unwrapComparative(response);
     const r = report || {};
-
     const meta = r.report_metadata || {};
-    const exec = r.executive_summary || {};
-    const overview = r.competitive_overview || {};
-    const conclusionNode = r.executive_conclusion || {};
-    const method = r.evidence_and_methodology || {};
+    const range = meta.reporting_period || {};
+    const start = validDate(startDate) ? startDate : range.start_date;
+    const end = validDate(endDate) ? endDate : range.end_date;
 
-    const boardByKey = (key) => {
-        const index = brandKeys.findIndex((boardKey) => sameKey(boardKey, key));
-        return index === -1 ? null : { name: brands[index], summary: summaries[index] };
+    const boardIndex = (key) => brandKeys.findIndex((boardKey) => sameKey(boardKey, key));
+    const itemsMode = mentionsByBrand.length > 0;
+    const keys = brandKeysOf(r, brandKeys);
+    const names = keys.map((key) => boardNames[boardIndex(key)] || displayNameOf(key));
+
+    const compared = keys.map((key, index) => {
+        const at = boardIndex(key);
+        const base = itemsMode && at !== -1
+            ? brandFromItems({ mentions: mentionsByBrand[at] || [], summary: summaries[at], report: r, key, brandNames: names, startDate: start, endDate: end })
+            : brandFromResponse({ report: r, key, lead: index === 0 });
+        return { key, name: names[index], color: BRAND_COLORS[index], lead: index === 0, ...base };
+    });
+
+    const totals = {
+        mentions: sumBy(compared, (b) => b.mentions),
+        socialViews: sumBy(compared, (b) => b.socialViews),
+        newsViews: sumBy(compared, (b) => b.newsViews),
+        actions: sumBy(compared, (b) => b.actions),
+        reposts: itemsMode ? sumBy(compared, (b) => b.reposts || 0) : 0,
     };
 
-    const keys = brandKeysOf(r, brandKeys);
-    const compared = buildBrands(r, keys, boardByKey);
-    const lead = compared[0] || null;
-    const competitors = compared.slice(1);
-    const channels = buildChannels(r, compared, boardByKey);
+    const brands = compared.map((brand) => ({
+        ...brand,
+        matched: brand.mentions > 0,
+        mentionShare: share(brand.mentions, totals.mentions),
+        socialViewShare: share(brand.socialViews, totals.socialViews),
+        newsViewShare: share(brand.newsViews, totals.newsViews),
+        actionShare: share(brand.actions, totals.actions),
+    }));
+    const lead = brands[0] || null;
+    const matched = brands.filter((b) => b.matched);
+    const unmatched = brands.filter((b) => !b.matched);
 
-    const range = meta.reporting_period || {};
-    const period = str(range.label) || formatPeriod(range.start_date || startDate, range.end_date || endDate);
-    const channelNames = channels.map((channel) => channel.label).join(', ') || 'the monitored channels';
+    const ranks = lead ? {
+        mentions: rankOf(brands, lead, 'mentions'),
+        socialViews: rankOf(brands, lead, 'socialViews'),
+        newsViews: rankOf(brands, lead, 'newsViews'),
+        actions: rankOf(brands, lead, 'actions'),
+        rate: rankOf(brands, lead, 'rate'),
+        net: rankOf(brands, lead, 'net'),
+    } : {};
 
-    const sectionText = (name) => str(
-        list(r.report_sections).find((section) => str(section?.section).toLowerCase() === name)?.content
-    );
+    const reposts = itemsMode && lead && totals.reposts > 0
+        ? {
+            total: totals.reposts,
+            leadShare: share(lead.mentions - lead.reposts, totals.mentions - totals.reposts),
+            leadOriginal: lead.mentions - lead.reposts,
+            base: totals.mentions - totals.reposts,
+        }
+        : null;
 
-    const recommendations = list(r.strategic_recommendations)
-        .map((item, index) => ({
-            order: index,
-            priority: str(item?.priority),
-            rank: priorityRank(item?.priority),
-            title: str(item?.recommendation),
-            rationale: str(item?.rationale),
-            context: str(item?.competitive_context),
-            measure: str(item?.success_measure),
-        }))
-        .filter((item) => item.title)
-        .sort((a, b) => (a.rank - b.rank) || (a.order - b.order))
-        .slice(0, 6);
+    // A common weekly scale: every brand's buckets share one date range and labels.
+    const trend = itemsMode && lead?.trend?.buckets.length
+        ? {
+            granularity: lead.trend.granularity,
+            labels: lead.trend.buckets.map((b) => b.label),
+            // A brand the service named but the board did not send has no item trend.
+            series: matched.filter((b) => b.trend?.buckets.length === lead.trend.buckets.length)
+                .map((b) => ({ name: b.name, color: b.color, data: b.trend.buckets.map((bucket) => bucket.total) })),
+        }
+        : null;
 
-    const sources = list(method.source_references)
+    const priorities = lead ? buildPriorities({ report: r, lead, ranks, unmatched, reposts, matched }) : { items: [], source: 'data' };
+    const copy = lead ? buildCopy({ lead, matched, unmatched, totals, ranks, reposts, itemsMode, recommendations: priorities.source === 'service' ? priorities.items : [] }) : null;
+
+    const sourceRefs = list(r.evidence_and_methodology?.source_references)
         .map((item) => ({
             title: str(item?.title),
-            url: str(item?.url),
-            host: hostOf(item?.url),
-            platform: str(item?.platform),
-            brand: compared.find((brand) => sameKey(brand.key, item?.brand)) || null,
+            source: str(item?.platform) || str(item?.url),
+            date: '',
+            brand: brands.find((b) => sameKey(b.key, item?.brand))?.name || '',
         }))
-        .filter((item) => item.title)
-        .slice(0, 8);
+        .filter((item) => item.title);
+    const evidence = itemsMode
+        // Each brand's top item first, then each brand's runner-up.
+        ? [0, 1].flatMap((rank) => matched.filter((b) => b.topItems[rank]).map((b) => ({ ...b.topItems[rank], brand: b.name })))
+        : sourceRefs;
+
+    const generatedOn = new Date();
+    const endsToday = validDate(end) && startOfDay(end).getTime() === startOfDay(generatedOn).getTime();
+    const generatedLabel = generatedOn.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+    const label = str(range.label) || periodLabel(start, end);
 
     return {
-        hasReport: Boolean(report) && compared.length > 1,
-        title: compared.map((brand) => brand.name).join(' vs '),
-        industry: str(meta.industry),
-        period: { label: period },
-
+        hasReport: Boolean(report) && brands.length > 1,
+        title: brands.map((b) => b.name).join(' vs '),
+        itemsMode,
+        period: { label, short: periodLabel(start, end, true) },
+        footer: `ArabyProphet  /  ${clampText(lead?.name || '', 36)}  /  Competitive Intelligence  /  ${periodLabel(start, end, true)}`,
+        sourceLine: itemsMode
+            ? `Source: ArabyProphet platform data. Generated ${generatedLabel}.${endsToday ? ' Final day may be partial.' : ''}`
+            : 'Source: ArabyProphet report service, per-brand and per-channel totals.',
+        labels: {
+            social: itemsMode ? 'Social views' : 'Social reach',
+            news: itemsMode ? 'News visibility proxy' : 'News reach',
+            unit: itemsMode ? 'views' : 'reach',
+        },
         lead,
-        competitors,
-        brands: compared,
-        leaders: {
-            mentions: leaderBy(compared, 'mentions'),
-            reach: leaderBy(compared, 'reach'),
-            engagement: leaderBy(compared, 'engagement'),
-        },
-        hasEngagement: compared.some((brand) => brand.engagement !== null),
-        shareModelled: compared.some((brand) => brand.shareModelled),
-        channels,
-
-        summary: {
-            headline: str(exec.headline),
-            body: str(exec.summary),
-            position: str(exec.lead_brand_position),
-            findings: strings(exec.key_findings, 6),
-            limitations: strings(exec.important_limitations, 4),
-        },
-
-        overview: {
-            analysis: str(overview.overall_analysis),
-            basis: str(overview.comparison_basis),
-            notes: strings(overview.comparability_notes, 5),
-            position: sectionText('competitive position'),
-        },
-
-        insights: list(r.competitive_insights)
-            .map((item) => ({
-                title: str(item?.title),
-                insight: str(item?.insight),
-                implication: str(item?.lead_brand_implication),
-                evidence: strings(item?.evidence, 2),
-            }))
-            .filter((item) => item.title)
-            .slice(0, 4),
-
-        strengths: findings(r.lead_brand_strengths, 4),
-        gaps: findings(r.lead_brand_gaps, 4),
-        risks: findings(r.competitive_risks, 4),
-        opportunities: findings(r.competitive_opportunities, 4),
-        themes: sectionText('narrative themes'),
-
-        recommendations,
-        direction: sectionText('strategic direction'),
-
-        conclusion: {
-            body: str(conclusionNode.conclusion),
-            priorities: strings(conclusionNode.lead_brand_priorities, 5),
-            monitor: strings(conclusionNode.metrics_to_monitor, 8),
-        },
-
-        method: {
-            summary: str(method.methodology_summary),
-            coverage: str(method.data_coverage),
-            notes: strings(method.estimation_notes, 4),
-            limitations: strings(method.data_limitations, 6),
-            sources,
-        },
-        definitions: definitionsFor({ channelNames, shareModelled: compared.some((brand) => brand.shareModelled) }),
+        brands,
+        matched,
+        unmatched,
+        totals,
+        ranks,
+        reposts,
+        trend,
+        priorities,
+        copy,
+        evidence: evidence.slice(0, 5),
     };
 };
 

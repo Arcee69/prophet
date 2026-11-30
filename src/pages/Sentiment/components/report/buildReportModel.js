@@ -14,7 +14,7 @@ const DAY = 86_400_000;
 export const TONES = ['positive', 'neutral', 'negative'];
 export const TONE_LABEL = { positive: 'Positive', neutral: 'Neutral', negative: 'Negative' };
 
-const CHANNELS = [
+export const CHANNELS = [
     { type: 'News', key: 'news_sentiment', label: 'Online news', group: 'news', color: C.blue },
     { type: 'Twitter', key: 'twitter_sentiment', label: 'X', group: 'social', color: C.orange },
     { type: 'Youtube', key: 'youtube_sentiment', label: 'YouTube', group: 'social', color: C.brown },
@@ -52,11 +52,11 @@ export const pct1 = (n, base) => `${share(n, base).toFixed(1)}%`;
 export const formatViews = (n) => (Math.abs(n) < 10_000 ? formatFull(n) : formatCompact(n));
 export const signed1 = (value) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(1)}`;
 
-const sumBy = (items, pick) => items.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
+export const sumBy = (items, pick) => items.reduce((total, item) => total + (Number(pick(item)) || 0), 0);
 const isScored = (mention) => typeof mention.sentiment === 'number';
 const toneOfMention = (mention) => (isScored(mention) ? toneOf(mention.sentiment) : null);
 
-const countTones = (items) => {
+export const countTones = (items) => {
     const counts = { positive: 0, neutral: 0, negative: 0, unscored: 0, scored: 0, total: items.length };
     items.forEach((mention) => {
         const tone = toneOfMention(mention);
@@ -66,9 +66,9 @@ const countTones = (items) => {
     return counts;
 };
 
-const dominantOf = (counts) => TONES.reduce((best, tone) => (counts[tone] > counts[best] ? tone : best), 'neutral');
+export const dominantOf = (counts) => TONES.reduce((best, tone) => (counts[tone] > counts[best] ? tone : best), 'neutral');
 
-const hostOf = (url) => {
+export const hostOf = (url) => {
     try {
         return new URL(url).hostname.replace(/^www\./, '');
     } catch {
@@ -76,13 +76,13 @@ const hostOf = (url) => {
     }
 };
 
-const startOfDay = (value) => {
+export const startOfDay = (value) => {
     const date = new Date(value);
     date.setHours(0, 0, 0, 0);
     return date;
 };
 const addDays = (date, days) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
-const validDate = (value) => value && !Number.isNaN(new Date(value).getTime());
+export const validDate = (value) => value && !Number.isNaN(new Date(value).getTime());
 
 const MONTH_SHORT = (date) => date.toLocaleDateString('en-GB', { month: 'short' });
 const MONTH_LONG = (date) => date.toLocaleDateString('en-GB', { month: 'long' });
@@ -243,7 +243,7 @@ const buildPublishers = (mentions) => {
 // Daily buckets for a window of two weeks or less, weekly beyond that. A short
 // remainder (under four days) joins the last week rather than plotting a stub week
 // whose low count would read as a collapse in coverage.
-const buildTrend = (mentions, start, end) => {
+export const buildTrend = (mentions, start, end) => {
     const dated = mentions.filter((m) => validDate(m.publishedAt));
     if (dated.length === 0) return { granularity: null, buckets: [], undated: mentions.length, peak: null };
 
@@ -294,7 +294,7 @@ const tokenize = (text) => (String(text || '').toLowerCase().match(/\p{L}[\p{L}\
 
 // Most repeated terms across item headlines, counted once per item, coloured by the
 // tone most of their items carry.
-const buildTerms = (mentions, brandNames) => {
+export const buildTerms = (mentions, brandNames) => {
     const excluded = new Set(brandNames.flatMap((name) => tokenize(name)));
     const termItems = new Map();
 
@@ -344,7 +344,7 @@ const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The platform's own keywords, re-counted against item text so each carries a real
 // item count and positive share. An item can match several themes.
-const buildThemes = (topWords, mentions, terms) => {
+export const buildThemes = (topWords, mentions, terms) => {
     const words = new Set();
     Object.values(topWords || {}).forEach((channel) => {
         ['positive', 'negative'].forEach((tone) => {
@@ -379,7 +379,7 @@ const buildThemes = (topWords, mentions, terms) => {
     };
 };
 
-const describeItem = (mention) => {
+export const describeItem = (mention) => {
     const channel = CHANNEL_BY_TYPE[mention.type];
     return {
         title: mention.title,
@@ -401,8 +401,8 @@ const describeItem = (mention) => {
 
 // Visibility first: news sites expose no likes or comments, so ranking on actions
 // would bury every article beneath any social post with a single like.
-const byImpact = (a, b) => (b.views - a.views) || (b.engagement - a.engagement);
-const byActions = (a, b) => (b.engagement - a.engagement) || (b.views - a.views);
+export const byImpact = (a, b) => (b.views - a.views) || (b.engagement - a.engagement);
+export const byActions = (a, b) => (b.engagement - a.engagement) || (b.views - a.views);
 
 const buildCompetitors = (brandNames, summaries, mentionsByBrand, colorAt) => {
     const rows = brandNames.map((name, index) => {

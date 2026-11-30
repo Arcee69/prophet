@@ -402,3 +402,111 @@ export const TonePill = ({ tone }) => {
         </span>
     );
 };
+
+// ---------------------------------------------------------------------------
+// Scatter
+// ---------------------------------------------------------------------------
+
+// Two shares on fixed 0-100 axes, one dot per entity, each direct-labelled. A label
+// flips to the left of its dot near the right edge so it never leaves the plot.
+export const ScatterChart = ({ points, width, height, xLabel, yLabel }) => {
+    const pad = { top: 26, right: 24, bottom: 44, left: 52 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const ticks = [0, 25, 50, 75, 100];
+    const xAt = (v) => pad.left + (Math.max(0, Math.min(100, v)) / 100) * plotW;
+    const yAt = (v) => pad.top + plotH - (Math.max(0, Math.min(100, v)) / 100) * plotH;
+
+    return (
+        <div style={{ position: 'relative', width, height }}>
+            <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+                {ticks.map((t) => (
+                    <g key={t}>
+                        <line x1={pad.left} y1={yAt(t)} x2={width - pad.right} y2={yAt(t)} stroke={C.line} strokeWidth="1" />
+                        <line x1={xAt(t)} y1={pad.top} x2={xAt(t)} y2={pad.top + plotH} stroke={C.line} strokeWidth="1" />
+                    </g>
+                ))}
+                {points.map((p) => (
+                    <circle key={p.label} cx={xAt(p.x)} cy={yAt(p.y)} r="9" fill={p.color} stroke="#FFFFFF" strokeWidth="2" />
+                ))}
+            </svg>
+            {ticks.map((t) => (
+                <span key={`y${t}`} style={{ position: 'absolute', left: 0, width: pad.left - 12, top: yAt(t) - 8, textAlign: 'right', fontSize: 11, color: C.muted }}>{t}</span>
+            ))}
+            {ticks.map((t) => (
+                <span key={`x${t}`} style={{ position: 'absolute', left: xAt(t) - 20, width: 40, top: pad.top + plotH + 8, textAlign: 'center', fontSize: 11, color: C.muted }}>{t}</span>
+            ))}
+            <span style={{ position: 'absolute', left: pad.left, right: pad.right, bottom: 0, textAlign: 'center', fontSize: 11, fontWeight: 800, letterSpacing: 0.4, color: C.muted }}>{xLabel}</span>
+            <span style={{ position: 'absolute', left: pad.left, top: 0, fontSize: 11, fontWeight: 800, letterSpacing: 0.4, color: C.muted }}>{yLabel}</span>
+            {points.map((p) => {
+                const flip = p.x > 70;
+                return (
+                    <span
+                        key={`label-${p.label}`}
+                        style={{
+                            position: 'absolute',
+                            top: yAt(p.y) - 22,
+                            left: flip ? xAt(p.x) - 214 : xAt(p.x) + 14,
+                            width: 200,
+                            textAlign: flip ? 'right' : 'left',
+                            fontSize: 13,
+                            fontWeight: 800,
+                            color: C.ink,
+                            whiteSpace: 'nowrap',
+                        }}
+                    >
+                        {p.label}
+                    </span>
+                );
+            })}
+        </div>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// Cover
+// ---------------------------------------------------------------------------
+
+// The deck cover shared by every edition: green edge, brand and edition, a verdict
+// card, three headline tiles and one gauge ring on the right.
+export const DeckCover = ({ footer, index, total, logo, title, edition, periodLine, verdict, kpis, ring }) => {
+    const titleSize = title.length > 30 ? 40 : title.length > 20 ? 48 : 58;
+    return (
+        <Slide footer={footer} index={index} total={total} padded={false}>
+            <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 18, backgroundColor: C.green }} />
+            <div style={{ position: 'absolute', right: -170, top: -250, width: 600, height: 600, borderRadius: 600, backgroundColor: C.greenSoft }} />
+
+            <div style={{ position: 'absolute', left: 64, top: 30 }}>
+                <Logo logo={logo} height={48} />
+            </div>
+
+            <div style={{ position: 'absolute', left: 64, top: 130, width: 700 }}>
+                <h1 style={{ margin: 0, fontSize: titleSize, lineHeight: 1.05, fontWeight: 800, color: C.ink, letterSpacing: -1 }}>{title}</h1>
+                <p style={{ margin: '10px 0 0', fontSize: 40, lineHeight: 1.1, fontWeight: 800, color: C.ink, letterSpacing: -0.6 }}>{edition}</p>
+                <p style={{ margin: '14px 0 0', fontSize: 15, fontWeight: 700, color: C.muted }}>{periodLine}</p>
+            </div>
+
+            {/* Verdict and tiles share one column so a long verdict pushes the tiles
+                down instead of running under them. */}
+            <div style={{ position: 'absolute', left: 64, top: 340, width: 700, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <Card style={{ padding: '16px 22px', minHeight: 112 }}>
+                    <CardLabel color={C.green} style={{ marginBottom: 8, fontSize: 13 }}>Executive verdict</CardLabel>
+                    <p style={{ margin: 0, fontSize: 14.5, lineHeight: 1.5, color: C.inkSoft }}>{verdict}</p>
+                </Card>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 16 }}>
+                    {kpis.map((kpi) => <KpiTile key={kpi.label} {...kpi} />)}
+                </div>
+            </div>
+
+            <div style={{ position: 'absolute', left: 820, top: 150, width: 380, height: 380, borderRadius: 380, backgroundColor: '#EAF5F0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <Ring size={330} thickness={16} track={C.greenTrack} max={100} segments={[{ value: ring.value, color: ring.color }]}>
+                    <div style={{ width: 280, height: 280, borderRadius: 280, backgroundColor: C.surface, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                        <span style={{ fontSize: 58, fontWeight: 800, color: C.ink, letterSpacing: -1.5 }}>{ring.big}</span>
+                        <span style={{ marginTop: 8, fontSize: 14, fontWeight: 800, letterSpacing: 0.4, textTransform: 'uppercase', color: C.green }}>{ring.label}</span>
+                        <span style={{ marginTop: 10, fontSize: 13, color: C.muted, textAlign: 'center', padding: '0 30px' }}>{ring.note}</span>
+                    </div>
+                </Ring>
+            </div>
+        </Slide>
+    );
+};

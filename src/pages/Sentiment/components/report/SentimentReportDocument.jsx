@@ -3,11 +3,11 @@ import {
     BarRow,
     Card,
     CardLabel,
+    DeckCover,
     DivergingBar,
     KpiTile,
     Legend,
     LineChart,
-    Logo,
     Ring,
     Slide,
     SlideHeader,
@@ -63,79 +63,30 @@ const Divider = () => <div style={{ height: 1, backgroundColor: C.line, margin: 
 const CoverSlide = ({ model, logo, index, total }) => {
     const { tone, groups, period, copy, brand } = model;
     const dominant = tone.dominant;
-    const brandSize = brand.length > 30 ? 40 : brand.length > 20 ? 48 : 58;
 
     return (
-        <Slide footer={model.footer} index={index} total={total} padded={false}>
-            <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 18, backgroundColor: C.green }} />
-            <div style={{ position: 'absolute', right: -170, top: -250, width: 600, height: 600, borderRadius: 600, backgroundColor: C.greenSoft }} />
-
-            <div style={{ position: 'absolute', left: 64, top: 30 }}>
-                <Logo logo={logo} height={48} />
-            </div>
-
-            <div style={{ position: 'absolute', left: 64, top: 130, width: 700 }}>
-                <h1 style={{ margin: 0, fontSize: brandSize, lineHeight: 1.05, fontWeight: 800, color: C.ink, letterSpacing: -1 }}>
-                    {clampText(brand, 44)}
-                </h1>
-                <p style={{ margin: '10px 0 0', fontSize: 40, lineHeight: 1.1, fontWeight: 800, color: C.ink, letterSpacing: -0.6 }}>
-                    Sentiment Intelligence
-                </p>
-                <p style={{ margin: '14px 0 0', fontSize: 15, fontWeight: 700, color: C.muted }}>
-                    {period.label}  ·  {plural(period.days, 'day')}
-                    {model.isComparison ? `  ·  vs ${model.brands.slice(1).map((b) => clampText(b, 18)).join(', ')}` : ''}
-                </p>
-            </div>
-
-            <div style={{ position: 'absolute', left: 64, top: 346, width: 700 }}>
-                <Card style={{ padding: '18px 22px', minHeight: 112 }}>
-                    <CardLabel color={C.green} style={{ marginBottom: 10, fontSize: 13 }}>Executive verdict</CardLabel>
-                    <p style={{ margin: 0, fontSize: 14.5, lineHeight: 1.55, color: C.inkSoft }}>{copy.verdict}</p>
-                </Card>
-            </div>
-
-            <div style={{ position: 'absolute', left: 64, top: 488, width: 700, ...grid('1fr 1fr 1fr', 16) }}>
-                <KpiTile
-                    value={formatFull(tone.total)}
-                    label="Screened mentions"
-                    note={`${groups.news.items} online news / ${groups.social.items} social`}
-                    color={C.green}
-                />
-                <KpiTile
-                    value={`${tone.pct.positive.toFixed(1)}%`}
-                    label="Positive tone"
-                    note={tone.hasCounts ? `${tone.positive} of ${tone.base} scored items` : 'From average score'}
-                    color={C.blue}
-                />
-                <KpiTile
-                    value={signed1(tone.net)}
-                    label="Net tone (pp)"
-                    note="Positive minus negative share"
-                    color={C.orange}
-                    valueColor={C.brown}
-                />
-            </div>
-
-            <div style={{ position: 'absolute', left: 820, top: 150, width: 380, height: 380, borderRadius: 380, backgroundColor: '#EAF5F0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <Ring
-                    size={330}
-                    thickness={16}
-                    track={C.greenTrack}
-                    max={100}
-                    segments={[{ value: tone.pct[dominant], color: TONE_COLORS[dominant] }]}
-                >
-                    <div style={{ width: 280, height: 280, borderRadius: 280, backgroundColor: C.surface, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                        <span style={{ fontSize: 58, fontWeight: 800, color: C.ink, letterSpacing: -1.5 }}>{tone.pct[dominant].toFixed(1)}%</span>
-                        <span style={{ marginTop: 8, fontSize: 14, fontWeight: 800, letterSpacing: 0.4, textTransform: 'uppercase', color: C.green }}>
-                            {TONE_LABEL[dominant]} coverage
-                        </span>
-                        <span style={{ marginTop: 10, fontSize: 13, color: C.muted }}>
-                            {tone.hasCounts ? `${tone[dominant]} of ${tone.base} scored items` : 'Derived from average score'}
-                        </span>
-                    </div>
-                </Ring>
-            </div>
-        </Slide>
+        <DeckCover
+            footer={model.footer}
+            index={index}
+            total={total}
+            logo={logo}
+            title={clampText(brand, 44)}
+            edition="Sentiment Intelligence"
+            periodLine={`${period.label}  ·  ${plural(period.days, 'day')}${model.isComparison ? `  ·  vs ${model.brands.slice(1).map((b) => clampText(b, 18)).join(', ')}` : ''}`}
+            verdict={copy.verdict}
+            kpis={[
+                { value: formatFull(tone.total), label: 'Screened mentions', note: `${groups.news.items} online news / ${groups.social.items} social`, color: C.green },
+                { value: `${tone.pct.positive.toFixed(1)}%`, label: 'Positive tone', note: tone.hasCounts ? `${tone.positive} of ${tone.base} scored items` : 'From average score', color: C.blue },
+                { value: signed1(tone.net), label: 'Net tone (pp)', note: 'Positive minus negative share', color: C.orange, valueColor: C.brown },
+            ]}
+            ring={{
+                value: tone.pct[dominant],
+                color: TONE_COLORS[dominant],
+                big: `${tone.pct[dominant].toFixed(1)}%`,
+                label: `${TONE_LABEL[dominant]} coverage`,
+                note: tone.hasCounts ? `${tone[dominant]} of ${tone.base} scored items` : 'Derived from average score',
+            }}
+        />
     );
 };
 

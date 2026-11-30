@@ -46,6 +46,9 @@ const REPORT_TYPES = [
 
 const IDLE_EXPORT = { active: false, kind: null, page: 0, total: 0 };
 
+// Editions laid out as 16:9 slides rather than A4 pages.
+const SLIDE_EDITIONS = new Set(['sentiment', 'comparative']);
+
 // The report editions in the Generate Report dropdown, keyed by `exportState.kind`.
 const GENERATED_EDITIONS = {
     sentiment: { label: 'Sentiment', slug: 'sentiment-intelligence-report' },
@@ -911,7 +914,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
         // whose request failed has nothing to compare, so it is left out of the report.
         const keyOf = (brand) => responseKeys.current.get(brand.toLowerCase()) || brand.toLowerCase();
         const compared = brands
-            .map((brand, index) => ({ brand, key: keyOf(brand), summary: summaryAt(index) }))
+            .map((brand, index) => ({ brand, key: keyOf(brand), summary: summaryAt(index), mentions: mentionsByBrand[index] || [] }))
             .filter((entry) => Object.keys(entry.summary).length > 0);
 
         const comparative = reportType.value === COMPARATIVE_REPORT_TYPE;
@@ -937,6 +940,8 @@ const Compare = ({ search, setSearchList, initialRange }) => {
                     brands: compared.map((entry) => entry.brand),
                     brandKeys: compared.map((entry) => entry.key),
                     summaries: compared.map((entry) => entry.summary),
+                    // Item-level data makes the weekly trend, themes and top posts possible.
+                    mentionsByBrand: compared.map((entry) => entry.mentions),
                     response: res?.data,
                     ...period,
                 })
@@ -975,8 +980,8 @@ const Compare = ({ search, setSearchList, initialRange }) => {
             try {
                 await exportReportPdf(reportDocRef.current, {
                     fileName: `${slugify(subject)}-${edition.slug}.pdf`,
-                    // The sentiment edition is a 16:9 slide deck; the others are A4.
-                    ...(exportState.kind === 'sentiment' ? { page: SLIDE_PDF_PAGE } : {}),
+                    // The sentiment and competitive editions are 16:9 slide decks; reputation is A4.
+                    ...(SLIDE_EDITIONS.has(exportState.kind) ? { page: SLIDE_PDF_PAGE } : {}),
                     onProgress: ({ page, total }) => {
                         if (mounted) setExportState((prev) => ({ ...prev, page, total }));
                     }
@@ -1285,7 +1290,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
             {exportState.active && (
                 <div
                     aria-hidden='true'
-                    style={{ position: 'absolute', left: '-20000px', top: 0, width: exportState.kind === 'sentiment' ? SLIDE_WIDTH : 794, pointerEvents: 'none' }}
+                    style={{ position: 'absolute', left: '-20000px', top: 0, width: SLIDE_EDITIONS.has(exportState.kind) ? SLIDE_WIDTH : 794, pointerEvents: 'none' }}
                 >
                     {exportState.kind === 'sentiment' ? (
                         <SentimentReportDocument ref={reportDocRef} model={reportModel} logo={Logo} />
