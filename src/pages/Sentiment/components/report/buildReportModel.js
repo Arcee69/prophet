@@ -268,7 +268,7 @@ export const buildTrend = (mentions, start, end) => {
     const buckets = ranges.map(([from, to]) => {
         const fromDate = addDays(first, from);
         const toDate = addDays(first, to);
-        return { label: rangeLabel(fromDate, toDate), total: 0, positive: 0, neutral: 0, negative: 0, unscored: 0 };
+        return { label: rangeLabel(fromDate, toDate), from: fromDate, to: toDate, total: 0, positive: 0, neutral: 0, negative: 0, unscored: 0 };
     });
 
     dated.forEach((mention) => {
@@ -359,7 +359,7 @@ export const buildThemes = (topWords, mentions, terms) => {
     const measured = [...words].map((word) => {
         const pattern = new RegExp(`(^|[^\\p{L}])${escapeRegExp(word)}($|[^\\p{L}])`, 'u');
         const items = corpus.filter((entry) => pattern.test(entry.text)).map((entry) => entry.mention);
-        return { label: word, items: items.length, tones: countTones(items) };
+        return { label: word, items: items.length, tones: countTones(items), matches: items };
     }).filter((theme) => theme.items > 0);
 
     const source = measured.length > 0 ? 'keywords' : 'terms';
@@ -372,6 +372,9 @@ export const buildThemes = (topWords, mentions, terms) => {
         rows: themes.slice(0, 5).map((theme) => ({
             label: displayCase(theme.label, mentions),
             items: theme.items,
+            tones: theme.tones || null,
+            // The items that carry the theme, for editions that drill into them.
+            matches: theme.matches || [],
             positivePct: theme.tones && theme.tones.scored > 0 ? share(theme.tones.positive, theme.tones.scored) : null,
             // One hue: the bars encode volume only, and a tone colour here would be misread.
             color: C.blue,

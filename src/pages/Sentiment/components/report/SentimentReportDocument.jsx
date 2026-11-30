@@ -172,7 +172,7 @@ const ExecutiveBriefSlide = ({ model, logo, index, total }) => {
 // 03 - Coverage tone
 // ---------------------------------------------------------------------------
 
-const CoverageToneSlide = ({ model, logo, index, total }) => {
+export const CoverageToneSlide = ({ model, logo, index, total }) => {
     const { tone, groups, copy } = model;
     const rows = [
         ...TONES.map((t) => ({ key: t, label: TONE_LABEL[t], color: TONE_COLORS[t], value: tone[t], pct: tone.pct[t] })),
@@ -456,7 +456,7 @@ const CompetitionSlide = ({ model, logo, index, total }) => {
 // 06 - Geography
 // ---------------------------------------------------------------------------
 
-const GeographySlide = ({ model, logo, index, total }) => {
+export const GeographySlide = ({ model, logo, index, total }) => {
     const { geography, publishers, copy } = model;
     const rows = [...geography.rows, { name: 'Unknown', items: geography.unknown, unknown: true }];
     const max = Math.max(1, geography.total);
@@ -540,7 +540,7 @@ const GeographySlide = ({ model, logo, index, total }) => {
 // 07 - Coverage trend
 // ---------------------------------------------------------------------------
 
-const TrendSlide = ({ model, logo, index, total }) => {
+export const TrendSlide = ({ model, logo, index, total }) => {
     const { trend, channels, tone, copy } = model;
     const buckets = trend.buckets;
     const series = [
@@ -629,7 +629,7 @@ const TrendSlide = ({ model, logo, index, total }) => {
 // 08 - Narrative drivers
 // ---------------------------------------------------------------------------
 
-const NarrativeSlide = ({ model, logo, index, total }) => {
+export const NarrativeSlide = ({ model, logo, index, total }) => {
     const { terms, themes, tone, copy } = model;
     const toneLegend = [
         ...TONES.filter((t) => terms.some((term) => term.tone === t)).map((t) => ({ label: `Mostly ${TONE_LABEL[t].toLowerCase()}`, color: TONE_COLORS[t] })),
@@ -794,7 +794,7 @@ const PrioritiesSlide = ({ model, logo, index, total }) => (
 // 11 - Method & sources
 // ---------------------------------------------------------------------------
 
-const MethodSlide = ({ model, logo, index, total }) => {
+export const MethodSlide = ({ model, logo, index, total }) => {
     const { method, tone } = model;
     const stats = [
         { label: 'Items retrieved', value: formatFull(method.retrieved) },

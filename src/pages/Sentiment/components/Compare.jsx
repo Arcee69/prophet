@@ -46,8 +46,8 @@ const REPORT_TYPES = [
 
 const IDLE_EXPORT = { active: false, kind: null, page: 0, total: 0 };
 
-// Editions laid out as 16:9 slides rather than A4 pages.
-const SLIDE_EDITIONS = new Set(['sentiment', 'comparative']);
+// Editions laid out as 16:9 slides rather than A4 pages - currently all of them.
+const SLIDE_EDITIONS = new Set(['sentiment', 'comparative', 'reputation']);
 
 // The report editions in the Generate Report dropdown, keyed by `exportState.kind`.
 const GENERATED_EDITIONS = {
@@ -945,7 +945,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
                     response: res?.data,
                     ...period,
                 })
-                : buildReputationModel({ brand: search, summary, response: res?.data, ...period });
+                : buildReputationModel({ brand: search, summary, mentions: mentionsByBrand[0] || [], response: res?.data, ...period });
 
             if (!model.hasReport) {
                 toast.error(res?.data?.message || 'The report service returned no report content. Please try again.');
@@ -980,7 +980,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
             try {
                 await exportReportPdf(reportDocRef.current, {
                     fileName: `${slugify(subject)}-${edition.slug}.pdf`,
-                    // The sentiment and competitive editions are 16:9 slide decks; reputation is A4.
+                    // Every generated edition is a 16:9 slide deck.
                     ...(SLIDE_EDITIONS.has(exportState.kind) ? { page: SLIDE_PDF_PAGE } : {}),
                     onProgress: ({ page, total }) => {
                         if (mounted) setExportState((prev) => ({ ...prev, page, total }));

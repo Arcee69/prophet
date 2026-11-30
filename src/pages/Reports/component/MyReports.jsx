@@ -98,9 +98,9 @@ const MyReports = () => {
             id: item.id,
             model,
             Document: comparative ? ComparativeReportDocument : ReputationReportDocument,
-            // The competitive edition is a 16:9 slide deck; reputation is A4.
-            width: comparative ? SLIDE_WIDTH : 794,
-            page: comparative ? SLIDE_PDF_PAGE : undefined,
+            // Both editions are 16:9 slide decks.
+            width: SLIDE_WIDTH,
+            page: SLIDE_PDF_PAGE,
             fileName: comparative
                 ? `${slugify(model.title || 'report')}-competitive-intelligence-report.pdf`
                 : `${slugify(model.brand || 'report')}-reputation-intelligence-report.pdf`

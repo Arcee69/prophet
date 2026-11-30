@@ -1,997 +1,636 @@
 import React from 'react';
 import {
-    FONT_BODY,
-    FONT_HEAD,
-    PAGE_WIDTH,
-    REPUTATION_COLORS as C,
+    Card,
+    CardLabel,
+    DeckCover,
+    DivergingBar,
+    KpiTile,
+    Ring,
+    Slide,
+    SlideHeader,
+    SourceNote,
+    StackedBar,
+    Swatch,
+    TableHead,
+    Takeaway,
+    TonePill,
+} from './ReportPrimitives';
+import {
+    GeographySlide,
+    MethodSlide,
+    NarrativeSlide,
+    TrendSlide,
+} from './SentimentReportDocument';
+import {
+    DECK_COLORS as C,
+    DECK_TONE_COLORS as TONE_COLORS,
+    FONT_DECK,
+    SLIDE_WIDTH,
     clampText,
     formatCompact,
     formatFull,
 } from './reportTheme';
-import { levelOf } from './buildReputationModel';
-import {
-    Badge,
-    Body,
-    BrandRule,
-    Bullets,
-    Eyebrow,
-    Headline,
-    InteriorHeader,
-    LevelPill,
-    Logo,
-    PageTitle,
-    Panel,
-    Sheet,
-    SideAccentCard,
-    TopAccentCard,
-} from './IntelligencePrimitives';
-import { LEVEL_COLOR, grid, levelText, pad2, readable, signed3 } from './intelligenceHelpers';
+import { TONES, TONE_LABEL, formatViews, pct1, share, signed1 } from './buildReportModel';
 
-// The Reputation Intelligence edition: an A4 executive deck laid out after the
-// ArabyProphet reputation template. Like the sentiment report it is rendered
-// off-screen and captured page by page, so the same html2canvas rules apply - inline
-// styles only, SVG with presentation attributes and no <text>, and long strings
-// trimmed before render rather than clipped by CSS. The shared building blocks live
-// in IntelligencePrimitives.
+// The Reputation Intelligence deck: 16:9 slides on what the coverage shows about the
+// brand's reputation and what it cannot establish. Tone, narrative, trend, geography
+// and method slides are the sentiment deck's own, fed reputation headlines; the rest
+// is specific to this edition. Figures come from buildReputationModel.
+
+const grid = (columns, gap = 16) => ({ display: 'grid', gridTemplateColumns: columns, gap });
+const plural = (n, word, many = `${word}s`) => `${formatFull(n)} ${n === 1 ? word : many}`;
+const toneSegments = (tones) => [
+    ...TONES.map((tone) => ({ key: tone, value: tones[tone] || 0, color: TONE_COLORS[tone] })),
+    { key: 'unscored', value: tones.unscored || 0, color: C.faint },
+];
+const LEVEL_COLOR = { high: C.red, medium: C.orange, low: C.blue };
+// The service's average sentiment, on its own −1 to +1 scale.
+const scoreText = (score) => (score === null ? '—' : `${score > 0 ? '+' : score < 0 ? '−' : ''}${Math.abs(score).toFixed(2)}`);
+
+const DataRow = ({ label, value, color, first }) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0', borderTop: first ? 'none' : `1px solid ${C.line}` }}>
+        {color && <Swatch color={color} size={8} />}
+        <span style={{ flex: 1, fontSize: 13, color: C.inkSoft }}>{label}</span>
+        <span style={{ fontSize: 14, fontWeight: 800, color: C.ink, textAlign: 'right' }}>{value}</span>
+    </div>
+);
+
+const PriorityPill = ({ label, level }) => (
+    <span
+        style={{
+            display: 'inline-block',
+            padding: '4px 10px',
+            borderRadius: 6,
+            fontSize: 11.5,
+            fontWeight: 800,
+            color: '#FFFFFF',
+            backgroundColor: LEVEL_COLOR[level] || C.orange,
+            whiteSpace: 'nowrap',
+        }}
+    >
+        {label}
+    </span>
+);
+
+// The sentiment slides read headlines from model.copy; this hands them the
+// reputation footer and any reputation-specific takeaway.
+const asSentimentModel = (model) => {
+    const { base, copy } = model;
+    const takeaway = (key) => copy.takeaways[key] || base.copy.takeaways[key];
+    return {
+        ...base,
+        footer: model.footer,
+        copy: {
+            ...base.copy,
+            takeaways: { ...base.copy.takeaways, narrative: takeaway('narrative'), trend: takeaway('trend'), tone: takeaway('signals') },
+        },
+    };
+};
 
 // ---------------------------------------------------------------------------
 // 01 - Cover
 // ---------------------------------------------------------------------------
 
-const CoverRings = ({ score }) => {
-    // Centre of the rings, in the hero block's coordinates.
-    const cx = 552;
-    const cy = 104;
+const CoverSlide = ({ model, logo, index, total }) => {
+    const { base, service, watchTheme, peak, copy, period } = model;
+    const kpis = base
+        ? [
+            { value: formatFull(base.tone.total), label: 'Screened mentions', note: `${base.groups.news.items} online news / ${base.groups.social.items} social`, color: C.green },
+            watchTheme
+                ? { value: formatFull(watchTheme.items), label: 'Watch-theme items', note: `“${clampText(watchTheme.label, 16)}” · ${model.watchToneLine}`, color: C.blue }
+                : { value: signed1(base.tone.net), label: 'Net tone (pp)', note: 'Positive minus negative share', color: C.blue },
+            { value: pct1(base.geography.tagged, base.geography.total), label: 'Country-tag coverage', note: `${base.geography.tagged} of ${base.geography.total} items`, color: C.orange, valueColor: C.brown },
+        ]
+        : [
+            { value: formatFull(model.total), label: 'Mentions', note: 'Reported by the report service', color: C.green },
+            { value: formatFull(service.risks.length), label: 'Risks flagged', note: service.risks[0] ? clampText(service.risks[0].title, 30) : 'None flagged', color: C.blue },
+            { value: scoreText(service.sentiment), label: 'Average sentiment', note: service.sentimentLabel || 'Score from −1 to +1', color: C.orange, valueColor: C.brown },
+        ];
+    const ring = peak
+        ? { value: peak.share, color: C.green, big: `${peak.share.toFixed(1)}%`, label: `${peak.name} share`, note: `${peak.total} of ${model.total} screened mentions` }
+        : service.score !== null
+            ? { value: service.score, color: C.green, big: `${Math.round(service.score)}`, label: 'Reputation score', note: 'Report service composite, 0-100' }
+            : { value: 0, color: C.green, big: '—', label: 'Reputation score', note: 'Not scored' };
 
     return (
-        <>
-            <svg width="706" height="260" viewBox="0 0 706 260" style={{ position: 'absolute', left: 0, top: 0 }}>
-                <circle cx={cx} cy={cy} r="88" fill="none" stroke="#DADDDC" strokeWidth="1.5" />
-                <circle cx={cx} cy={cy} r="64" fill="none" stroke={C.green} strokeWidth="2" />
-                <circle cx={cx} cy={cy} r="42" fill="none" stroke={C.yellow} strokeWidth="2" />
-                <circle cx={cx} cy={cy} r="27" fill={C.green} />
-                <polyline points="400,216 624,216 668,172" fill="none" stroke={C.yellow} strokeWidth="1.5" />
-            </svg>
-            <div
-                style={{
-                    position: 'absolute',
-                    left: cx - 27,
-                    top: cy - 27,
-                    width: 54,
-                    height: 54,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                }}
-            >
-                <span style={{ fontFamily: FONT_HEAD, fontSize: 17, fontWeight: 700, color: '#FFFFFF' }}>
-                    {score === null ? '—' : Math.round(score)}
-                </span>
-            </div>
-        </>
+        <DeckCover
+            footer={model.footer}
+            index={index}
+            total={total}
+            logo={logo}
+            title={clampText(model.brand, 44)}
+            edition="Reputation Intelligence"
+            periodLine={period.label}
+            verdict={copy.verdict}
+            kpis={kpis}
+            ring={ring}
+        />
     );
 };
 
-const CoverTile = ({ value, label, note, color, background }) => (
-    <TopAccentCard color={color} background={background} minHeight={112} padding="18px 14px 14px">
-        <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 22, fontWeight: 700, color: C.ink }}>{value}</p>
-        <Eyebrow style={{ marginTop: 12, fontSize: 7.5 }}>{label}</Eyebrow>
-        <Body size={8} color={C.muted} style={{ marginTop: 10 }}>{note}</Body>
-    </TopAccentCard>
-);
+// ---------------------------------------------------------------------------
+// 02 - Executive brief
+// ---------------------------------------------------------------------------
 
-const CoverPage = ({ model, logo }) => {
-    const { brand, metrics, score, status, tagline, signal, period } = model;
-    const titleSize = brand.length > 22 ? 32 : brand.length > 12 ? 40 : 46;
-
+const IndexCard = ({ model }) => {
+    const { service } = model;
     return (
-        <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginTop: 50 }}>
-                <div>
-                    <Logo logo={logo} height={54} />
-                    <Eyebrow color={C.muted} style={{ marginTop: 26 }}>Executive reputation intelligence</Eyebrow>
-                </div>
-                {status && (
-                    <Panel background={C.greenSoft} border={C.greenLine} style={{ width: 220, borderRadius: 14, padding: '22px 22px' }}>
-                        <Eyebrow color={C.green} style={{ fontSize: 7.5 }}>Reputation status</Eyebrow>
-                        <Headline size={15} style={{ marginTop: 10 }}>{clampText(status, 40)}</Headline>
-                    </Panel>
+        <Card style={{ padding: '14px 22px' }}>
+            <CardLabel color={C.blue} style={{ marginBottom: 8 }}>Index and momentum</CardLabel>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
+                {service.score !== null ? (
+                    <Ring size={96} thickness={10} max={100} segments={[{ value: service.score, color: C.blue }]}>
+                        <span style={{ fontSize: 24, fontWeight: 800 }}>{Math.round(service.score)}</span>
+                    </Ring>
+                ) : (
+                    <span style={{ fontSize: 22, fontWeight: 800, color: C.ink }}>Not scored</span>
                 )}
-            </div>
-
-            <div style={{ position: 'relative', marginTop: 44, height: 260 }}>
-                <CoverRings score={score} />
-                <div style={{ position: 'absolute', left: 0, top: 0, width: 430 }}>
-                    <h1 style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: titleSize, lineHeight: 1.1, fontWeight: 700, color: C.ink }}>
-                        {clampText(brand, 48)}
-                    </h1>
-                    <Headline size={23} style={{ marginTop: 10 }}>Reputation Intelligence Report</Headline>
-                    <div style={{ width: 104, height: 6, backgroundColor: C.yellow, marginTop: 20 }} />
-                    {tagline && <Headline size={13} style={{ marginTop: 26 }}>{clampText(tagline, 110)}</Headline>}
+                <div style={{ flex: 1 }}>
+                    <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: C.inkSoft }}>
+                        {service.score !== null
+                            ? 'Reputation score from the report service, 0-100. Not a verified trust measure.'
+                            : 'No validated trust inputs for a reputation index.'}
+                    </p>
+                    <p style={{ margin: '6px 0 0', fontSize: 13, fontWeight: 800, color: C.ink }}>Momentum: unavailable</p>
+                    <p style={{ margin: '2px 0 0', fontSize: 12, color: C.muted }}>No comparable prior-period baseline.</p>
                 </div>
             </div>
-
-            {signal.headline && (
-                <Panel background={C.yellowSoft} border={C.yellowLine} style={{ marginTop: 'auto', borderRadius: 14, padding: '20px 24px' }}>
-                    <p style={{ margin: 0, fontSize: 9.5, fontWeight: 700, color: C.orange }}>The executive signal</p>
-                    <Headline size={18} style={{ marginTop: 12 }}>{clampText(signal.headline, 130)}</Headline>
-                    {signal.body && <Body size={10} style={{ marginTop: 8 }}>{clampText(signal.body, 320)}</Body>}
-                </Panel>
-            )}
-
-            <div style={{ ...grid('repeat(4, 1fr)', 10), marginTop: signal.headline ? 48 : 'auto' }}>
-                <CoverTile value={formatFull(metrics.mentions)} label="Mentions" note="Conversation volume" color={C.green} background={C.greenSoft} />
-                <CoverTile value={formatCompact(metrics.reach)} label="Est. reach" note="Audience exposure" color={C.yellow} background={C.blueSoft} />
-                <CoverTile
-                    value={metrics.engagement === null ? '—' : formatCompact(metrics.engagement)}
-                    label="Est. engagement"
-                    note="Modelled interactions"
-                    color={C.orange}
-                    background={C.orangeSoft}
-                />
-                <CoverTile
-                    value={score === null ? '—' : `${Math.round(score)}/100`}
-                    label="Reputation"
-                    note={status || 'Composite score'}
-                    color={C.red}
-                    background={C.redSoft}
-                />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 48, marginBottom: 8 }}>
-                <div>
-                    <Eyebrow color={C.muted} style={{ fontSize: 7.5 }}>Monitoring period</Eyebrow>
-                    <Headline size={11} style={{ marginTop: 10 }}>{period.label}</Headline>
-                </div>
-                <div style={{ width: 150 }}>
-                    <Eyebrow color={C.muted} style={{ fontSize: 7.5 }}>Executive edition</Eyebrow>
-                    <Headline size={11} style={{ marginTop: 10 }}>Reputation and risk</Headline>
-                </div>
-            </div>
-        </>
+        </Card>
     );
 };
 
-// ---------------------------------------------------------------------------
-// 02 - Executive readout
-// ---------------------------------------------------------------------------
-
-const Gauge = ({ value, label, color }) => {
-    const size = 96;
-    const stroke = 11;
-    const radius = (size - stroke) / 2;
-    const circumference = 2 * Math.PI * radius;
-    const fraction = value === null ? 0 : Math.max(0, Math.min(1, value / 100));
-
-    return (
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-            <div style={{ position: 'relative', width: size, height: size }}>
-                <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-                    <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke={C.track} strokeWidth={stroke} />
-                    {fraction > 0 && (
-                        <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
-                            <circle
-                                cx={size / 2}
-                                cy={size / 2}
-                                r={radius}
-                                fill="none"
-                                stroke={color}
-                                strokeWidth={stroke}
-                                strokeLinecap="round"
-                                strokeDasharray={`${circumference * fraction} ${circumference}`}
-                            />
-                        </g>
-                    )}
-                </svg>
-                <div style={{ position: 'absolute', left: 0, top: 0, width: size, height: size, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <span style={{ fontFamily: FONT_HEAD, fontSize: 20, fontWeight: 700, color: C.ink }}>
-                        {value === null ? '—' : Math.round(value)}
-                    </span>
-                </div>
-            </div>
-            <Eyebrow style={{ marginTop: 10 }}>{label}</Eyebrow>
-        </div>
-    );
-};
-
-const StatusBlock = ({ label, value, color }) => (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <div style={{ height: 96, display: 'flex', alignItems: 'center' }}>
-            <div style={{ padding: '10px 18px', borderRadius: 8, backgroundColor: color }}>
-                <span style={{ fontFamily: FONT_HEAD, fontSize: 14, fontWeight: 700, color: '#FFFFFF', whiteSpace: 'nowrap' }}>
-                    {clampText(value, 18)}
-                </span>
-            </div>
-        </div>
-        <Eyebrow style={{ marginTop: 10 }}>{label}</Eyebrow>
-    </div>
-);
-
-const ReadoutPage = ({ model }) => {
-    const { metrics, readout, score, statuses, leaders, reachKnown } = model;
-
-    const kpis = [
-        {
-            value: formatFull(metrics.mentions),
-            label: 'Mentions',
-            note: leaders.volume ? `${leaders.volume.volumeShare.toFixed(1)}% occurred on ${leaders.volume.label}` : 'Conversation volume',
-            color: C.green,
-        },
-        {
-            value: formatCompact(metrics.reach),
-            label: 'Estimated reach',
-            note: reachKnown && leaders.reach ? `${leaders.reach.reachShare.toFixed(1)}% delivered by ${leaders.reach.label}` : 'Audience exposure',
-            color: C.blue,
-        },
-        {
-            value: metrics.engagement === null ? '—' : formatCompact(metrics.engagement),
-            label: 'Est. engagement',
-            note: 'Calibrated platform proxy',
-            color: C.orange,
-        },
-        {
-            value: metrics.sentiment === null ? '—' : metrics.sentimentSignal,
-            label: 'Sentiment signal',
-            note: `${metrics.sentimentLabel} overall`,
-            color: C.yellow,
-        },
-    ];
-
-    const signals = [
-        { title: 'What moved', items: readout.moved, color: C.red, background: C.redSoft },
-        { title: 'What helped', items: readout.helped, color: C.green, background: C.greenSoft },
-        { title: 'What to watch', items: readout.watch, color: C.orange, background: C.yellowSoft },
-    ].filter((card) => card.items.length > 0);
-
-    const statusBlocks = [
-        statuses.visibility && { label: 'Visibility', value: statuses.visibility, color: { high: C.green, medium: C.blue, low: C.orange }[levelOf(statuses.visibility)] },
-        statuses.risk && { label: 'Risk level', value: statuses.risk, color: LEVEL_COLOR[levelOf(statuses.risk)] },
-        statuses.confidence && { label: 'Outlook confidence', value: statuses.confidence, color: { high: C.green, medium: C.blue, low: C.orange }[levelOf(statuses.confidence)] },
-    ].filter(Boolean);
-    const scoreColor = score === null ? C.muted : score >= 70 ? C.green : score >= 50 ? C.orange : C.red;
+const BriefSlide = ({ model, logo, index, total }) => {
+    const { base, service, watchTheme, status, copy } = model;
+    const kpis = base
+        ? [
+            { value: formatFull(base.tone.total), label: 'Screened mentions', note: `${base.groups.news.items} online news / ${base.groups.social.items} social`, color: C.green },
+            { value: signed1(base.tone.net), label: 'Net tone (pp)', note: `${base.tone.positive} positive / ${base.tone.neutral} neutral / ${base.tone.negative} negative`, color: C.blue },
+            watchTheme
+                ? { value: formatFull(watchTheme.items), label: 'Watch-theme items', note: `“${clampText(watchTheme.label, 18)}” · ${model.watchToneLine}`, color: C.purple }
+                : { value: formatFull(base.tone.negative), label: 'Negative items', note: `${base.tone.pct.negative.toFixed(1)}% of scored items`, color: C.purple },
+            { value: pct1(base.geography.tagged, base.geography.total), label: 'Known country tag', note: `${base.geography.tagged} of ${base.geography.total} items`, color: C.orange, valueColor: C.brown },
+        ]
+        : [
+            { value: formatFull(model.total), label: 'Mentions', note: 'Report service total', color: C.green },
+            { value: service.reach === null ? '—' : formatCompact(service.reach), label: 'Reported reach', note: 'Not unique people', color: C.blue },
+            { value: scoreText(service.sentiment), label: 'Average sentiment', note: service.sentimentLabel || 'Score from −1 to +1', color: C.purple },
+            { value: formatFull(service.risks.length), label: 'Risks flagged', note: service.risk ? `${service.risk} risk level` : 'By the report service', color: C.orange, valueColor: C.brown },
+        ];
+    const statusRows = base
+        ? [
+            { label: 'Negative items', value: `${base.tone.negative} of ${base.tone.base}`, color: C.red },
+            watchTheme && { label: `“${clampText(watchTheme.label, 20)}” positive share`, value: `${watchTheme.positivePct.toFixed(0)}%`, color: C.purple },
+            model.peak && { label: `${model.peak.name} share of volume`, value: `${model.peak.share.toFixed(1)}%`, color: C.blue },
+        ].filter(Boolean)
+        : [
+            service.risk && { label: 'Risk level', value: service.risk, color: C.red },
+            service.visibility && { label: 'Visibility', value: service.visibility, color: C.blue },
+            service.outlook && { label: 'Outlook', value: clampText(service.outlook, 28), color: C.green },
+        ].filter(Boolean);
 
     return (
-        <>
-            <PageTitle
-                title="Executive Readout"
-                subtitle="The headline position, what moved it and where attention should go next."
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Executive brief"
+                title={copy.titles.brief}
+                subtitle={`Directional assessment of ${plural(model.total, 'monitored item')}, ${model.period.label}. The evidence does not establish wider stakeholder trust.`}
             />
 
-            <div style={grid('repeat(4, 1fr)', 10)}>
-                {kpis.map((kpi) => (
-                    <SideAccentCard key={kpi.label} color={kpi.color} minHeight={96}>
-                        <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 23, fontWeight: 700, color: C.ink }}>{kpi.value}</p>
-                        <Eyebrow style={{ marginTop: 6, fontSize: 7.5 }}>{kpi.label}</Eyebrow>
-                        <Body size={8} color={C.muted} style={{ marginTop: 16 }}>{kpi.note}</Body>
-                    </SideAccentCard>
-                ))}
+            <Card background={C.greenSoft} border="#CBE5DA" style={{ padding: '12px 22px', flexShrink: 0 }}>
+                <CardLabel color={C.green} style={{ marginBottom: 4 }}>Executive verdict</CardLabel>
+                <p style={{ margin: 0, fontSize: 22, fontWeight: 800, color: C.ink }}>{copy.readout.headline}</p>
+                <p style={{ margin: '4px 0 0', fontSize: 14, lineHeight: 1.45, color: C.inkSoft }}>{clampText(copy.readout.body, 260)}</p>
+            </Card>
+
+            <div style={{ marginTop: 12, ...grid('repeat(4, 1fr)', 16), flexShrink: 0 }}>
+                {kpis.map((kpi) => <KpiTile key={kpi.label} {...kpi} />)}
             </div>
 
-            {readout.position.headline && (
-                <Panel background={C.greenSoft} border={C.greenLine} style={{ marginTop: 18 }}>
-                    <Eyebrow color={C.green}>Executive position</Eyebrow>
-                    <Headline size={15} style={{ marginTop: 14 }}>{clampText(readout.position.headline, 170)}</Headline>
-                    {readout.position.body && <Body size={10} style={{ marginTop: 8 }}>{clampText(readout.position.body, 300)}</Body>}
-                </Panel>
-            )}
-
-            {signals.length > 0 && (
-                <div style={{ ...grid(`repeat(${signals.length}, 1fr)`, 8), marginTop: 8 }}>
-                    {signals.map((card) => (
-                        <SideAccentCard key={card.title} color={card.color} background={card.background} minHeight={132}>
-                            <Headline size={11}>{card.title.toUpperCase()}</Headline>
-                            <div style={{ marginTop: 12 }}>
-                                <Bullets items={card.items} color={card.color} chars={60} />
-                            </div>
-                        </SideAccentCard>
-                    ))}
-                </div>
-            )}
-
-            {(score !== null || statusBlocks.length > 0) && (
-                <div style={{ display: 'flex', justifyContent: 'space-around', alignItems: 'flex-start', marginTop: 26 }}>
-                    {score !== null && <Gauge value={score} label="Reputation" color={scoreColor} />}
-                    {statusBlocks.map((block) => <StatusBlock key={block.label} {...block} />)}
-                </div>
-            )}
-
-            {readout.findings.length > 0 && (
-                <Panel background={C.blueSoft} border={C.blueLine} style={{ marginTop: 'auto', marginBottom: 8, padding: '18px 22px 20px' }}>
-                    <Eyebrow color={C.blue}>Key findings</Eyebrow>
-                    <div style={{ ...grid('1fr 1fr', '12px 26px'), marginTop: 14 }}>
-                        {readout.findings.map((finding, index) => (
-                            <div key={`${finding}-${index}`} style={{ display: 'flex', gap: 10 }}>
-                                <span style={{ fontSize: 10, fontWeight: 700, color: index % 2 === 0 ? C.green : C.orange, flexShrink: 0, lineHeight: 1.45 }}>
-                                    {pad2(index + 1)}
-                                </span>
-                                <Body size={9}>{clampText(finding, 240)}</Body>
-                            </div>
-                        ))}
+            <div style={{ marginTop: 12, flex: 1, minHeight: 0, ...grid('1fr 1fr', 16) }}>
+                <Card style={{ padding: '14px 22px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 6 }}>
+                        <CardLabel color={C.green} style={{ marginBottom: 0 }}>Status</CardLabel>
+                        <PriorityPill label={status.label} level={status.level} />
+                        <span style={{ fontSize: 11.5, color: C.muted }}>{status.source === 'service' ? 'Report service assessment' : 'From the counts below'}</span>
                     </div>
-                </Panel>
-            )}
-        </>
+                    {statusRows.map((row, i) => <DataRow key={row.label} {...row} first={i === 0} />)}
+                </Card>
+                <IndexCard model={model} />
+            </div>
+
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
     );
 };
 
 // ---------------------------------------------------------------------------
-// 03 - Channel architecture
+// 03 - Stakeholder signals
 // ---------------------------------------------------------------------------
 
-const ShareCard = ({ eyebrow, headline, detail, detailColor, parts, style }) => (
-    <Panel style={{ padding: '20px 22px 22px', ...style }}>
-        <Eyebrow>{eyebrow}</Eyebrow>
-        <Headline size={20} style={{ marginTop: 14 }}>{headline}</Headline>
-        <p style={{ margin: '14px 0 12px', fontSize: 11, fontWeight: 700, color: detailColor }}>{detail}</p>
-        <div style={{ display: 'flex', width: '100%', height: 26, backgroundColor: C.track }}>
-            {parts.filter((part) => part.share > 0).map((part) => (
-                <div key={part.label} style={{ width: `${part.share}%`, height: '100%', backgroundColor: part.color }} />
-            ))}
-        </div>
-        <div style={{ display: 'flex', marginTop: 20 }}>
-            {parts.map((part) => (
-                <span key={part.label} style={{ width: 196, display: 'flex', alignItems: 'center', gap: 8, fontSize: 10, fontWeight: 700, color: C.ink }}>
-                    <span style={{ width: 11, height: 11, borderRadius: 11, backgroundColor: part.color, display: 'inline-block', flexShrink: 0 }} />
-                    {part.label}&nbsp;&nbsp;{part.share.toFixed(2)}%
-                </span>
-            ))}
-        </div>
-    </Panel>
-);
-
-const ChannelPage = ({ model }) => {
-    const { channels, metrics, leaders, reachKnown, reachTotal, channelMentions, engagementNote } = model;
-    const byVolume = [...channels].sort((a, b) => b.mentions - a.mentions);
-    const byReach = [...channels].sort((a, b) => b.reach - a.reach);
+const SignalsSlide = ({ model, logo, index, total }) => {
+    const { base, watchTheme, stakeholders, copy } = model;
+    const { tone } = base;
+    const topPositive = base.topItems.find((item) => item.tone === 'positive');
+    const silent = stakeholders.groups.filter((g) => g.items === 0);
+    const rows = TONES.map((t) => ({ key: t, label: TONE_LABEL[t], color: TONE_COLORS[t], value: tone[t], pct: tone.pct[t] }));
 
     return (
-        <>
-            <PageTitle
-                title="Channel Architecture"
-                subtitle="Conversation volume and audience reach by channel, and the reputation role each channel plays."
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Stakeholder signals"
+                title={copy.titles.signals}
+                subtitle="Coverage tone is measured. This data does not measure trust or changes in reputation."
             />
 
-            <ShareCard
-                eyebrow="Conversation volume"
-                headline={`${leaders.volume.label} owns the conversation`}
-                detail={`${formatFull(leaders.volume.mentions)} of ${formatFull(channelMentions)} mentions`}
-                detailColor={readable(leaders.volume.color)}
-                parts={byVolume.map((channel) => ({ label: channel.label, color: channel.color, share: channel.volumeShare }))}
-            />
-
-            {reachKnown && leaders.reach && (
-                <ShareCard
-                    style={{ marginTop: 14 }}
-                    eyebrow="Audience reach"
-                    headline={`${leaders.reach.label} owns the scale`}
-                    detail={`${formatCompact(leaders.reach.reach)} of ${formatCompact(reachTotal)} estimated reach`}
-                    detailColor={readable(leaders.reach.color)}
-                    parts={byReach.map((channel) => ({ label: channel.label, color: channel.color, share: channel.reachShare }))}
-                />
-            )}
-
-            <div style={{ ...grid(`repeat(${Math.max(3, channels.length)}, 1fr)`, 8), marginTop: 14 }}>
-                {byVolume.map((channel) => (
-                    <Panel key={channel.id} background={channel.soft} border={channel.line} style={{ padding: '16px 16px', minHeight: 236 }}>
-                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
-                            <p style={{ margin: 0, fontFamily: FONT_HEAD, fontSize: 22, fontWeight: 700, color: channel.text, textTransform: 'uppercase' }}>
-                                {channel.label}
-                            </p>
-                            {channel.risk && <LevelPill value={channel.risk} suffix=" RISK" />}
+            <div style={{ flex: 1, minHeight: 0, ...grid('1fr 1fr', 20) }}>
+                <Card style={{ display: 'flex', flexDirection: 'column' }}>
+                    <CardLabel>Sentiment mix</CardLabel>
+                    <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 30 }}>
+                        <Ring size={210} thickness={24} segments={toneSegments(tone)}>
+                            <span style={{ fontSize: 42, fontWeight: 800, color: C.ink, lineHeight: 1 }}>{tone.total}</span>
+                            <span style={{ marginTop: 6, fontSize: 11.5, fontWeight: 800, letterSpacing: 0.4, color: C.muted }}>CODED ITEMS</span>
+                        </Ring>
+                        <div style={{ flex: 1 }}>
+                            {rows.map((row, i) => (
+                                <div key={row.key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` }}>
+                                    <Swatch color={row.color} size={11} />
+                                    <span style={{ flex: 1, fontSize: 14.5, fontWeight: 700 }}>{row.label}</span>
+                                    <span style={{ fontSize: 14, fontWeight: 800 }}>{row.value}  /  {row.pct.toFixed(1)}%</span>
+                                </div>
+                            ))}
                         </div>
-                        {channel.role && <Eyebrow style={{ marginTop: 10, fontSize: 7.5, lineHeight: 1.4 }}>{clampText(channel.role, 64)}</Eyebrow>}
-                        <Headline size={11} style={{ marginTop: 12 }}>{clampText(channel.toneLabel, 40)}</Headline>
-                        {channel.analysis && (
+                    </div>
+                </Card>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minHeight: 0 }}>
+                    <IndexCard model={model} />
+                    <Card style={{ flex: 1, padding: '14px 22px' }}>
+                        <CardLabel color={C.green} style={{ marginBottom: 4 }}>Supporting evidence</CardLabel>
+                        <DataRow first label="Positive items" value={`${tone.positive} of ${tone.base}`} color={C.green} />
+                        <DataRow label="Top positive item" value={topPositive ? `${clampText(topPositive.source, 22)} · ${formatViews(topPositive.views)} views` : '—'} color={C.green} />
+                        <CardLabel color={C.red} style={{ margin: '12px 0 4px' }}>Open questions</CardLabel>
+                        <DataRow first label={watchTheme ? `“${clampText(watchTheme.label, 22)}” items` : 'Watch theme'} value={watchTheme ? `${watchTheme.items} · ${watchTheme.positivePct.toFixed(0)}% pos` : '—'} color={C.red} />
+                        <DataRow label="Groups with no direct signal" value={silent.length ? clampText(silent.map((g) => g.label.split(' ')[0]).join(', '), 30) : 'None'} color={C.red} />
+                    </Card>
+                </div>
+            </div>
+
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.signals}</Takeaway></div>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// 07 - Stakeholder map
+// ---------------------------------------------------------------------------
+
+const StakeholderSlide = ({ model, logo, index, total }) => {
+    const { stakeholders, copy } = model;
+
+    return (
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Stakeholder map"
+                title={copy.titles.stakeholders}
+                subtitle="Items mapped to stakeholder groups by the terms in their headlines and snippets. Tone is the item label, not the group’s view."
+            />
+
+            <div style={{ flex: 1, minHeight: 0, ...grid('1fr 1fr', 16), gridTemplateRows: '1fr 1fr' }}>
+                {stakeholders.groups.map((group) => (
+                    <Card key={group.key} style={{ padding: '14px 20px', display: 'flex', flexDirection: 'column' }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15.5, fontWeight: 800, color: C.ink }}>
+                                <Swatch color={group.color} size={10} />
+                                {group.label}
+                            </span>
+                            <span style={{ fontSize: 14, fontWeight: 800 }}>{plural(group.items, 'item')}  /  {group.share.toFixed(1)}%</span>
+                        </div>
+                        {group.items > 0 ? (
                             <>
-                                <div style={{ height: 1, backgroundColor: channel.line, marginTop: 12 }} />
-                                <Body size={9} style={{ marginTop: 10 }}>{clampText(channel.analysis, 300)}</Body>
-                            </>
-                        )}
-                    </Panel>
-                ))}
-            </div>
-
-            <Panel background={C.blueSoft} border={C.blueLine} style={{ marginTop: 14, display: 'flex', gap: 30, padding: '18px 22px 22px' }}>
-                <div style={{ width: 220, flexShrink: 0 }}>
-                    <Eyebrow color={C.blue}>Estimated engagement</Eyebrow>
-                    <p style={{ margin: '14px 0 0', fontFamily: FONT_HEAD, fontSize: 30, fontWeight: 700, color: C.ink }}>
-                        {metrics.engagement === null ? '—' : formatCompact(metrics.engagement)}
-                    </p>
-                    <Body size={9} color={C.muted} style={{ marginTop: 8 }}>Modelled interaction proxy</Body>
-                </div>
-                <Body size={10} style={{ flex: 1, marginTop: 22 }}>{clampText(engagementNote, 260)}</Body>
-            </Panel>
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 04 - Sentiment and trust split
-// ---------------------------------------------------------------------------
-
-const TRUST_TONES = {
-    positive: { background: C.greenSoft, line: C.greenLine, eyebrow: C.green },
-    negative: { background: C.redSoft, line: C.redLine, eyebrow: C.red },
-    neutral: { background: C.blueSoft, line: C.blueLine, eyebrow: C.blue },
-    warning: { background: C.yellowSoft, line: C.yellowLine, eyebrow: C.orange },
-};
-
-const SentimentPage = ({ model }) => {
-    const { channels, metrics, interpretation, trustCards } = model;
-    // A floor on the scale so a near-neutral set does not draw full-width bars.
-    const maxAbs = Math.max(0.15, ...channels.map((channel) => Math.abs(channel.score || 0)));
-    const barExtent = (score) => (Math.abs(score) / maxAbs) * 45;
-
-    return (
-        <>
-            <PageTitle
-                title="Sentiment and Trust Split"
-                subtitle="How the overall sentiment signal breaks down across channels, and what it means for trust."
-            />
-
-            <Panel style={{ display: 'flex', gap: 20, padding: '20px 22px 26px' }}>
-                <div style={{ width: 190, flexShrink: 0 }}>
-                    <Eyebrow>Sentiment signal by channel</Eyebrow>
-                    <p style={{ margin: '56px 0 0', fontFamily: FONT_HEAD, fontSize: 25, fontWeight: 700, color: C.ink }}>
-                        {signed3(metrics.sentiment)}
-                    </p>
-                    <Eyebrow style={{ marginTop: 12 }}>Overall {clampText(metrics.sentimentLabel, 28)}</Eyebrow>
-                    <Body size={9} color={C.muted} style={{ marginTop: 12 }}>Aggregate signal</Body>
-                </div>
-
-                <div style={{ flex: 1, paddingTop: 20 }}>
-                    <div style={{ position: 'relative', height: 14 }}>
-                        <span style={{ position: 'absolute', left: '50%', marginLeft: -24, width: 48, textAlign: 'center', fontSize: 7.5, color: C.muted }}>NEGATIVE</span>
-                        <span style={{ position: 'absolute', right: 0, fontSize: 7.5, color: C.muted }}>POSITIVE</span>
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 22, marginTop: 10 }}>
-                        {channels.map((channel) => {
-                            const score = channel.score;
-                            const extent = score === null ? 0 : barExtent(score);
-                            return (
-                                <div key={channel.id}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, fontWeight: 700, color: C.ink }}>
-                                        <span>{channel.label}</span>
-                                        <span>{signed3(score)}</span>
-                                    </div>
-                                    <div style={{ position: 'relative', height: 14, marginTop: 10 }}>
-                                        {extent > 0 && (
-                                            <div
-                                                style={{
-                                                    position: 'absolute',
-                                                    top: 0,
-                                                    height: 14,
-                                                    width: `${extent}%`,
-                                                    left: score >= 0 ? '50%' : `${50 - extent}%`,
-                                                    backgroundColor: score < 0 ? C.red : channel.color,
-                                                }}
-                                            />
-                                        )}
-                                        <div style={{ position: 'absolute', left: '50%', top: -4, width: 1, height: 22, backgroundColor: C.muted }} />
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </div>
-            </Panel>
-
-            {(interpretation.headline || interpretation.body) && (
-                <Panel background={C.redSoft} border={C.redLine} style={{ marginTop: 18 }}>
-                    <Eyebrow color={C.red}>Interpretation</Eyebrow>
-                    {interpretation.headline && <Headline size={15} style={{ marginTop: 16 }}>{clampText(interpretation.headline, 180)}</Headline>}
-                    {interpretation.body && <Body size={10} style={{ marginTop: 8 }}>{clampText(interpretation.body, 320)}</Body>}
-                </Panel>
-            )}
-
-            {trustCards.length > 0 && (
-                <div style={{ ...grid('1fr 1fr', 12), marginTop: 30 }}>
-                    {trustCards.map((card) => {
-                        const palette = TRUST_TONES[card.tone] || TRUST_TONES.neutral;
-                        return (
-                            <Panel key={card.label} background={palette.background} border={palette.line} style={{ minHeight: 150 }}>
-                                <Eyebrow color={palette.eyebrow} style={{ fontSize: 7.5 }}>{card.label}</Eyebrow>
-                                <Headline size={15} style={{ marginTop: 16 }}>{clampText(card.verdict, 40)}</Headline>
-                                {card.body && <Body size={9.5} style={{ marginTop: 12 }}>{clampText(card.body, 170)}</Body>}
-                            </Panel>
-                        );
-                    })}
-                </div>
-            )}
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 05 - Platform analysis
-// ---------------------------------------------------------------------------
-
-const PlatformPage = ({ model }) => {
-    const platforms = [...model.channels]
-        .filter((channel) => channel.role || channel.positiveTopics.length > 0 || channel.negativeTopics.length > 0)
-        .sort((a, b) => b.mentions - a.mentions);
-
-    return (
-        <>
-            <PageTitle
-                title="Platform Analysis"
-                subtitle="The role each platform plays, the reputation risk it carries and the topics driving it."
-            />
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                {platforms.map((channel) => (
-                    <Panel key={channel.id} background={channel.soft} border={channel.line} style={{ padding: '18px 20px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                            <div
-                                style={{
-                                    width: 84,
-                                    height: 38,
-                                    flexShrink: 0,
-                                    borderRadius: 6,
-                                    backgroundColor: channel.color,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                }}
-                            >
-                                <span style={{ fontSize: 12, fontWeight: 700, color: channel.color === C.yellow ? C.ink : '#FFFFFF' }}>
-                                    {channel.label}
-                                </span>
-                            </div>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                                <Headline size={13}>{clampText(channel.role || channel.label, 80)}</Headline>
-                                <Body size={9} color={C.muted} style={{ marginTop: 4 }}>
-                                    {formatFull(channel.mentions)} mentions · {formatCompact(channel.reach)} reach · {channel.toneLabel}
-                                </Body>
-                            </div>
-                            {channel.risk && <LevelPill value={channel.risk} suffix=" RISK" />}
-                        </div>
-
-                        <div style={{ ...grid('1fr 1fr', 12), marginTop: 14 }}>
-                            {[
-                                { label: 'Positive topics', items: channel.positiveTopics, color: C.green },
-                                { label: 'Negative topics', items: channel.negativeTopics, color: C.red },
-                            ].map((column) => (
-                                <div
-                                    key={column.label}
-                                    style={{ backgroundColor: '#FFFFFF', border: `1px solid ${C.line}`, borderRadius: 8, padding: '12px 14px', minHeight: 60 }}
-                                >
-                                    <Eyebrow color={column.color} style={{ fontSize: 7.5, marginBottom: 10 }}>{column.label}</Eyebrow>
-                                    {column.items.length > 0
-                                        ? <Bullets items={column.items} color={column.color} chars={58} size={9} gap={5} />
-                                        : <Body size={9} color={C.muted}>None reported</Body>}
-                                </div>
-                            ))}
-                        </div>
-                    </Panel>
-                ))}
-            </div>
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 06 - Narrative map
-// ---------------------------------------------------------------------------
-
-const NarrativeItem = ({ index, item, palette }) => (
-    <div
-        style={{
-            backgroundColor: palette.soft,
-            border: `1px solid ${palette.line}`,
-            borderRadius: 10,
-            padding: '14px 16px',
-            display: 'flex',
-            gap: 14,
-            minHeight: 84,
-            boxSizing: 'border-box',
-        }}
-    >
-        <div style={{ width: 52, flexShrink: 0, paddingTop: 2 }}>
-            <Badge color={palette.color}>{pad2(index + 1)}</Badge>
-            {item.weight && (
-                <p style={{ margin: '10px 0 0', fontSize: 7, fontWeight: 700, color: palette.color }}>{levelText(item.weight)}</p>
-            )}
-        </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-            <Headline size={11.5}>{clampText(item.title, 60)}</Headline>
-            {item.detail && <Body size={8.5} style={{ marginTop: 5 }}>{clampText(item.detail, 240)}</Body>}
-        </div>
-    </div>
-);
-
-const NarrativePage = ({ model }) => {
-    const { assets, pressures, emergingTopics, metrics, statuses, status, score } = model;
-    const assetPalette = { color: C.green, soft: C.greenSoft, line: C.greenLine };
-    const pressurePalette = (weight) => ({
-        high: { color: C.red, soft: C.redSoft, line: C.redLine },
-        medium: { color: C.orange, soft: C.yellowSoft, line: C.yellowLine },
-        low: { color: C.blue, soft: C.blueSoft, line: C.blueLine },
-    })[levelOf(weight)];
-
-    const gapSteps = [
-        { label: statuses.visibility ? `${statuses.visibility} visibility` : 'Visibility', value: `${formatFull(metrics.mentions)} mentions`, color: C.green },
-        { label: 'Corporate proof', value: `${assets.length} positive drivers`, color: C.blue },
-        { label: 'Public test', value: `${pressures.length} negative drivers`, color: C.orange },
-        {
-            label: 'Trust outcome',
-            value: [status, score === null ? '' : `${Math.round(score)}/100`].filter(Boolean).join(', ') || '—',
-            color: C.red,
-        },
-    ];
-
-    return (
-        <>
-            <PageTitle
-                title="Narrative Map"
-                subtitle="The conversation drivers supporting the reputation and the pressures working against it."
-            />
-
-            <div style={grid('1fr 1fr', 14)}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <Eyebrow color={C.green}>Reputation assets</Eyebrow>
-                    {assets.map((item, index) => (
-                        <NarrativeItem key={`${item.title}-${index}`} index={index} item={item} palette={assetPalette} />
-                    ))}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <Eyebrow color={C.red}>Active pressure</Eyebrow>
-                    {pressures.map((item, index) => (
-                        <NarrativeItem key={`${item.title}-${index}`} index={index} item={item} palette={pressurePalette(item.weight)} />
-                    ))}
-                </div>
-            </div>
-
-            <Panel background={C.blueSoft} border={C.blueLine} style={{ marginTop: 'auto', marginBottom: 8, padding: '18px 22px 20px' }}>
-                <Eyebrow color={C.blue}>The reputation gap</Eyebrow>
-                <div style={{ ...grid('repeat(4, 1fr)', 10), marginTop: 18 }}>
-                    {gapSteps.map((step) => (
-                        <div key={step.label}>
-                            <div style={{ height: 6, backgroundColor: step.color }} />
-                            <Eyebrow style={{ marginTop: 14, fontSize: 7.5 }}>{step.label}</Eyebrow>
-                            <Headline size={11} style={{ marginTop: 10 }}>{clampText(step.value, 44)}</Headline>
-                        </div>
-                    ))}
-                </div>
-                {emergingTopics.length > 0 && (
-                    <>
-                        <Eyebrow color={C.blue} style={{ marginTop: 18 }}>Emerging topics</Eyebrow>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-                            {emergingTopics.map((topic) => (
-                                <span
-                                    key={topic}
-                                    style={{
-                                        backgroundColor: '#FFFFFF',
-                                        border: `1px solid ${C.blueLine}`,
-                                        borderRadius: 12,
-                                        padding: '4px 10px',
-                                        fontSize: 8.5,
-                                        fontWeight: 700,
-                                        color: C.ink,
-                                    }}
-                                >
-                                    {clampText(topic, 64)}
-                                </span>
-                            ))}
-                        </div>
-                    </>
-                )}
-            </Panel>
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 07 - Reputation strengths and proof system
-// ---------------------------------------------------------------------------
-
-const ProofPage = ({ model }) => {
-    const chain = [
-        { label: 'Claim', color: C.gold },
-        { label: 'Evidence', color: C.blue },
-        { label: 'Public value', color: C.green },
-        { label: 'Visible outcome', color: C.greenBright },
-        { label: 'Trust', color: C.ink },
-    ];
-
-    return (
-        <>
-            <PageTitle
-                title="Reputation Strengths and Proof System"
-                subtitle="Credible proof points gain value when each claim is paired with evidence the public can verify."
-            />
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                {model.strengths.map((item, index) => {
-                    const green = index % 2 === 0;
-                    const color = green ? C.green : C.blue;
-                    const line = green ? C.greenLine : C.blueLine;
-                    return (
-                        <Panel
-                            key={`${item.title}-${index}`}
-                            background={green ? C.greenSoft : C.blueSoft}
-                            border={line}
-                            style={{ display: 'flex', gap: 18, padding: '22px 22px' }}
-                        >
-                            <Badge color={color} size={40}>{pad2(index + 1)}</Badge>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                                <Headline size={14}>{clampText(item.title, 80)}</Headline>
-                                {item.body && <Body size={10} style={{ marginTop: 10 }}>{clampText(item.body, 230)}</Body>}
-                                {item.evidence && (
-                                    <div style={{ display: 'flex', gap: 24, marginTop: 16, paddingTop: 12, borderTop: `1px solid ${line}` }}>
-                                        <span style={{ width: 70, flexShrink: 0, fontSize: 7.5, fontWeight: 700, color, textTransform: 'uppercase', paddingTop: 2 }}>
-                                            Evidence
-                                        </span>
-                                        <Body size={9.5} style={{ flex: 1 }}>{clampText(item.evidence, 200)}</Body>
+                                <div style={{ marginTop: 10 }}><StackedBar segments={toneSegments(group.tones)} height={10} /></div>
+                                <p style={{ margin: '6px 0 0', fontSize: 12, color: C.muted }}>
+                                    {group.tones.positive} / {group.tones.neutral} / {group.tones.negative} positive / neutral / negative  ·  {formatViews(group.views)} views  ·  {plural(group.actions, 'action')}
+                                </p>
+                                {group.top && (
+                                    <div style={{ marginTop: 'auto', paddingTop: 8, borderTop: `1px solid ${C.line}` }}>
+                                        <p style={{ margin: 0, fontSize: 10.5, fontWeight: 800, letterSpacing: 0.3, textTransform: 'uppercase', color: C.blue }}>
+                                            Most visible  ·  {clampText(group.top.source, 26)}  ·  {group.top.date}
+                                        </p>
+                                        <p style={{ margin: '3px 0 0', fontSize: 13, fontWeight: 600, color: C.ink, whiteSpace: 'nowrap' }}>{clampText(group.top.title, 62)}</p>
                                     </div>
                                 )}
-                            </div>
-                        </Panel>
-                    );
-                })}
+                            </>
+                        ) : (
+                            <p style={{ margin: '12px 0 0', fontSize: 13.5, lineHeight: 1.5, color: C.muted }}>
+                                No items mapped to this group. Acceptance or opposition cannot be inferred.
+                            </p>
+                        )}
+                    </Card>
+                ))}
             </div>
 
-            <Panel background={C.surface} style={{ marginTop: 'auto', marginBottom: 8, display: 'flex', alignItems: 'center', padding: '30px 22px' }}>
-                {chain.map((step, index) => (
-                    <React.Fragment key={step.label}>
-                        {index > 0 && <div style={{ flex: 1, height: 1, backgroundColor: C.muted, margin: '0 12px' }} />}
-                        <span style={{ fontSize: 9.5, fontWeight: 700, color: step.color, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
-                            {step.label}
-                        </span>
-                    </React.Fragment>
-                ))}
-            </Panel>
-        </>
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.stakeholders}</Takeaway></div>
+            <SourceNote>An item can map to more than one group. Stakeholder reactions are not inferred from coverage tone.</SourceNote>
+        </Slide>
     );
 };
 
 // ---------------------------------------------------------------------------
-// 08 - Risk and opportunity radar
+// 08 - Risk & opportunity
 // ---------------------------------------------------------------------------
 
-const RiskPage = ({ model }) => {
-    const { risks, opportunities, riskSummary } = model;
+const RiskSlide = ({ model, logo, index, total }) => {
+    const { riskRows, copy } = model;
     const columns = [
-        { label: 'Risk', width: 200 },
-        { label: 'Severity', width: 92 },
-        { label: 'Platform', width: 104 },
-        { label: 'Recommended response', flex: 1 },
+        { label: 'Issue / opportunity', width: 290 },
+        { label: 'Priority', width: 150 },
+        { label: 'Evidence this period', width: 230 },
+        { label: model.riskSource === 'service' ? 'Recommended response' : 'Signal to watch', flex: 1 },
     ];
 
     return (
-        <>
-            <PageTitle
-                title="Risk and Opportunity Radar"
-                subtitle="Active reputation risks, where they surface, and the opportunities to strengthen trust."
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Risk & opportunity"
+                title={copy.titles.risk}
+                subtitle={model.riskSource === 'service'
+                    ? 'Risks and opportunities flagged by the report service, with the item evidence behind each where it can be matched.'
+                    : 'Priority ratings are judgements from the observed counts, not measured likelihood.'}
             />
 
-            {risks.length > 0 && (
-                <div style={{ borderBottom: `1px solid ${C.line}` }}>
-                    <div style={{ display: 'flex', alignItems: 'center', backgroundColor: C.navy, padding: '12px 12px' }}>
-                        {columns.map((column) => (
-                            <span key={column.label} style={{ width: column.width, flex: column.flex, fontSize: 7.5, fontWeight: 700, color: '#FFFFFF', textTransform: 'uppercase' }}>
-                                {column.label}
-                            </span>
-                        ))}
+            <Card style={{ flex: 1, minHeight: 0, padding: '16px 22px' }}>
+                <TableHead columns={columns} />
+                {riskRows.map((row, i) => (
+                    <div key={row.title} style={{ display: 'flex', alignItems: 'center', padding: '14px 0', borderBottom: i === riskRows.length - 1 ? 'none' : `1px solid ${C.line}` }}>
+                        <span style={{ width: 290, paddingRight: 16, fontSize: 14.5, fontWeight: 800, color: C.ink }}>{clampText(row.title, 60)}</span>
+                        <div style={{ width: 150 }}><PriorityPill label={clampText(row.priority, 16)} level={row.kind === 'opportunity' ? 'low' : row.level} /></div>
+                        <span style={{ width: 230, paddingRight: 16, fontSize: 13.5, fontWeight: 700, color: C.ink }}>{clampText(row.evidence, 40)}</span>
+                        <span style={{ flex: 1, fontSize: 13.5, lineHeight: 1.45, color: C.inkSoft }}>{clampText(row.signal, 110)}</span>
                     </div>
-                    {risks.map((risk, index) => (
-                        <div
-                            key={`${risk.name}-${index}`}
-                            style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                minHeight: 64,
-                                padding: '10px 12px',
-                                boxSizing: 'border-box',
-                                backgroundColor: index % 2 === 1 ? C.surface : '#FFFFFF',
-                            }}
-                        >
-                            <div style={{ width: 200, paddingRight: 12, boxSizing: 'border-box' }}>
-                                <p style={{ margin: 0, fontSize: 10, fontWeight: 700, lineHeight: 1.35, color: C.ink }}>{clampText(risk.name, 60)}</p>
-                                {risk.impact && <Body size={8} color={C.muted} style={{ marginTop: 3 }}>{clampText(risk.impact, 130)}</Body>}
-                            </div>
-                            <div style={{ width: 92, flexShrink: 0 }}>
-                                {risk.severity ? <LevelPill value={risk.severity} /> : <span style={{ fontSize: 10, color: C.muted }}>—</span>}
-                            </div>
-                            <div style={{ width: 104, flexShrink: 0, paddingRight: 10, boxSizing: 'border-box' }}>
-                                <Body size={8.5}>{clampText(risk.platform, 36) || '—'}</Body>
-                            </div>
-                            <Body size={8.5} style={{ flex: 1 }}>{clampText(risk.response, 230)}</Body>
+                ))}
+                {riskRows.length === 0 && <p style={{ margin: '14px 0 0', fontSize: 13, color: C.muted }}>No risks or opportunities flagged in this period.</p>}
+            </Card>
+
+            <div style={{ marginTop: 16 }}><Takeaway>{copy.takeaways.risk}</Takeaway></div>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// 09 - Evidence workflow
+// ---------------------------------------------------------------------------
+
+const STEPS = [
+    { title: 'Capture the signal', body: 'Log the exact claim, date and outlet.', color: C.blue },
+    { title: 'Verify the record', body: 'Match it to a filing or signed milestone.', color: C.purple },
+    { title: 'Assign sign-off', body: 'Route project facts and legal facts to separate owners.', color: C.brown },
+    { title: 'Publish and track', body: 'Issue a dated update; track corrections and repeats.', color: C.green },
+];
+
+const WorkflowSlide = ({ model, logo, index, total }) => {
+    const { evidenceLog, copy } = model;
+    const columns = [
+        { label: 'Date', width: 70 },
+        { label: 'Outlet', width: 180 },
+        { label: 'Theme', width: 150 },
+        { label: 'Claim / headline', flex: 1 },
+        { label: 'Tone', width: 104 },
+        { label: 'Views', width: 80, align: 'right' },
+    ];
+
+    return (
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Evidence workflow"
+                title={copy.titles.workflow}
+                subtitle="The same four checks for every claim, applied first to the most visible items behind the lead and watch themes."
+            />
+
+            <div style={{ ...grid('repeat(4, 1fr)', 14), flexShrink: 0 }}>
+                {STEPS.map((step, i) => (
+                    <Card key={step.title} style={{ padding: '12px 16px', display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+                        <span style={{ fontSize: 24, fontWeight: 800, color: step.color, lineHeight: 1 }}>{String(i + 1).padStart(2, '0')}</span>
+                        <div>
+                            <p style={{ margin: 0, fontSize: 14, fontWeight: 800, color: C.ink }}>{step.title}</p>
+                            <p style={{ margin: '4px 0 0', fontSize: 12, lineHeight: 1.4, color: C.inkSoft }}>{step.body}</p>
                         </div>
-                    ))}
-                </div>
-            )}
-
-            {opportunities.length > 0 && (
-                <div style={{ marginTop: 22 }}>
-                    <Eyebrow color={C.green} style={{ marginBottom: 12 }}>Opportunity system</Eyebrow>
-                    <div style={grid('1fr 1fr', 10)}>
-                        {opportunities.map((item, index) => {
-                            const color = index % 2 === 0 ? C.green : C.blue;
-                            return (
-                                <SideAccentCard key={`${item.title}-${index}`} color={color} background={index % 2 === 0 ? C.greenSoft : C.blueSoft} minHeight={112}>
-                                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
-                                        <Badge color={color} size={24}>{pad2(index + 1)}</Badge>
-                                        <Headline size={11}>{clampText(item.title, 70)}</Headline>
-                                    </div>
-                                    {item.body && <Body size={9} style={{ marginTop: 8 }}>{clampText(item.body, 230)}</Body>}
-                                </SideAccentCard>
-                            );
-                        })}
-                    </div>
-                </div>
-            )}
-
-            {riskSummary && (
-                <Panel background={C.yellowSoft} border={C.yellowLine} style={{ marginTop: 'auto', marginBottom: 8, padding: '18px 22px 20px' }}>
-                    <Eyebrow color={C.orange}>Strengths and risks in balance</Eyebrow>
-                    <Headline size={12.5} style={{ marginTop: 12 }}>{clampText(riskSummary, 280)}</Headline>
-                </Panel>
-            )}
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 09 - Strategic recommendations
-// ---------------------------------------------------------------------------
-
-const PRIORITY_COLORS = [C.red, C.orange, C.yellow, C.blue, C.green, C.greenBright];
-
-const RecommendationsPage = ({ model }) => {
-    const { recommendations, watchpoints } = model;
-
-    return (
-        <>
-            <PageTitle
-                title="Strategic Recommendations"
-                subtitle="Prioritised actions, the reason for each and the impact expected."
-            />
-
-            <div style={{ ...grid('1fr 1fr', 12), marginTop: 6 }}>
-                {recommendations.map((item, index) => {
-                    const color = PRIORITY_COLORS[index % PRIORITY_COLORS.length];
-                    return (
-                        <TopAccentCard key={`${item.priority}-${index}`} color={color} minHeight={196} padding="14px 16px">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <Badge color={color} size={24}>{pad2(item.priority)}</Badge>
-                                <Eyebrow color={readable(color)} style={{ fontSize: 7.5 }}>Priority</Eyebrow>
-                            </div>
-                            <Headline size={11} style={{ marginTop: 10 }}>{clampText(item.title, 180)}</Headline>
-                            <div style={{ height: 1, backgroundColor: C.line, marginTop: 10 }} />
-                            {item.reason && (
-                                <>
-                                    <Eyebrow color={C.muted} style={{ fontSize: 7, marginTop: 9 }}>Why</Eyebrow>
-                                    <Body size={8.5} style={{ marginTop: 3 }}>{clampText(item.reason, 180)}</Body>
-                                </>
-                            )}
-                            {item.impact && (
-                                <>
-                                    <Eyebrow color={C.muted} style={{ fontSize: 7, marginTop: 8 }}>Expected impact</Eyebrow>
-                                    <Body size={8.5} style={{ marginTop: 3 }}>{clampText(item.impact, 120)}</Body>
-                                </>
-                            )}
-                        </TopAccentCard>
-                    );
-                })}
-            </div>
-
-            {watchpoints.length > 0 && (
-                <Panel background={C.yellowSoft} border={C.yellowLine} style={{ marginTop: 'auto', marginBottom: 8, padding: '18px 22px 20px' }}>
-                    <Eyebrow color={C.orange}>Key watchpoints</Eyebrow>
-                    <div style={{ ...grid('1fr 1fr', '8px 26px'), marginTop: 14 }}>
-                        {watchpoints.map((point) => (
-                            <Bullets key={point} items={[point]} color={C.orange} chars={80} size={9} />
-                        ))}
-                    </div>
-                </Panel>
-            )}
-        </>
-    );
-};
-
-// ---------------------------------------------------------------------------
-// 10 - Executive conclusion and method note
-// ---------------------------------------------------------------------------
-
-const ConclusionPage = ({ model }) => {
-    const { conclusion, outlook, definitions, analyticalNote } = model;
-
-    return (
-        <>
-            <PageTitle
-                title="Executive Conclusion and Method Note"
-                subtitle="The position, the outlook and the transparent basis for every headline metric."
-            />
-
-            {conclusion.headline && (
-                <Panel background={C.greenSoft} border={C.greenLine} style={{ padding: '20px 22px 24px' }}>
-                    <Eyebrow color={C.green}>Executive conclusion</Eyebrow>
-                    <Headline size={21} style={{ marginTop: 16 }}>{clampText(conclusion.headline, 120)}</Headline>
-                    {conclusion.body && <Body size={10} color={C.ink} style={{ marginTop: 10 }}>{clampText(conclusion.body, 640)}</Body>}
-                    <div style={{ display: 'flex', marginTop: 18 }}>
-                        <div style={{ width: 175, height: 7, backgroundColor: C.greenBright }} />
-                        <div style={{ width: 95, height: 7, backgroundColor: C.yellow }} />
-                        <div style={{ width: 55, height: 7, backgroundColor: C.red }} />
-                    </div>
-                </Panel>
-            )}
-
-            {outlook.headline && (
-                <Panel background={C.yellowSoft} border={C.yellowLine} style={{ marginTop: 16, padding: '18px 22px 20px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <Eyebrow color={C.orange}>Outlook</Eyebrow>
-                        {outlook.confidence && <Eyebrow color={C.muted}>Confidence: {outlook.confidence}</Eyebrow>}
-                    </div>
-                    <Headline size={15} style={{ marginTop: 12 }}>{clampText(outlook.headline, 90)}</Headline>
-                    {outlook.body && <Body size={9.5} style={{ marginTop: 8 }}>{clampText(outlook.body, 340)}</Body>}
-                </Panel>
-            )}
-
-            <Eyebrow style={{ marginTop: 22 }}>Metric definitions</Eyebrow>
-            <div style={{ ...grid('1fr 1fr', 10), marginTop: 12 }}>
-                {definitions.map((definition, index) => (
-                    <Panel key={definition.label} style={{ minHeight: 74, padding: '14px 16px' }}>
-                        <Eyebrow color={index % 2 === 0 ? C.green : C.blue} style={{ fontSize: 7.5 }}>{definition.label}</Eyebrow>
-                        <Body size={9} style={{ marginTop: 8 }}>{clampText(definition.body, 140)}</Body>
-                    </Panel>
+                    </Card>
                 ))}
             </div>
 
-            <Panel background={C.greenSoft} border={C.greenLine} style={{ marginTop: 'auto', marginBottom: 8, padding: '16px 22px 18px' }}>
-                <Eyebrow color={C.green}>Analytical note</Eyebrow>
-                <Body size={8.5} style={{ marginTop: 10 }}>{clampText(analyticalNote, 620)}</Body>
-            </Panel>
-        </>
+            <Card style={{ marginTop: 14, flex: 1, minHeight: 0, padding: '14px 22px' }}>
+                <CardLabel style={{ marginBottom: 8 }}>Evidence log  /  {plural(evidenceLog.length, 'item')} to capture first</CardLabel>
+                <TableHead columns={columns} />
+                {evidenceLog.map((item, i) => (
+                    <div key={`${item.url}-${i}`} style={{ display: 'flex', alignItems: 'center', padding: '6px 0', borderBottom: i === evidenceLog.length - 1 ? 'none' : `1px solid ${C.line}`, fontSize: 13 }}>
+                        <span style={{ width: 70, fontWeight: 700 }}>{item.date}</span>
+                        <span style={{ width: 180, paddingRight: 10, color: C.blue, fontWeight: 700, whiteSpace: 'nowrap' }}>{clampText(item.source, 24)}</span>
+                        <span style={{ width: 150, paddingRight: 10, fontWeight: 700, whiteSpace: 'nowrap' }}>{clampText(item.theme, 20)}</span>
+                        <span style={{ flex: 1, paddingRight: 14, whiteSpace: 'nowrap', color: C.ink }}>{clampText(item.title, 56)}</span>
+                        <div style={{ width: 104 }}><TonePill tone={item.tone} /></div>
+                        <span style={{ width: 80, textAlign: 'right', fontWeight: 800 }}>{formatViews(item.views)}</span>
+                    </div>
+                ))}
+            </Card>
+
+            <div style={{ marginTop: 14 }}><Takeaway>{copy.takeaways.workflow}</Takeaway></div>
+            <SourceNote>{model.sourceLine}</SourceNote>
+        </Slide>
     );
 };
+
+// ---------------------------------------------------------------------------
+// 10 - Priorities
+// ---------------------------------------------------------------------------
+
+const PrioritiesSlide = ({ model, logo, index, total }) => (
+    <Slide footer={model.footer} index={index} total={total}>
+        <SlideHeader
+            logo={logo}
+            number={index}
+            eyebrow="Communications priorities"
+            title={model.copy.titles.priorities}
+            subtitle="Actions for the next monitoring period, each with the figure or measure it is judged on."
+        />
+
+        <Card style={{ flex: 1, minHeight: 0, padding: '8px 26px', display: 'flex', flexDirection: 'column', justifyContent: 'space-evenly' }}>
+            {model.priorities.items.map((priority, i) => (
+                <div key={priority.title} style={{ display: 'flex', alignItems: 'center', gap: 24, padding: '16px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                        <p style={{ margin: 0, fontSize: 17, fontWeight: 800, color: C.ink, display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <Swatch color={priority.color} size={10} />
+                            <span style={{ color: C.brown }}>{String(i + 1).padStart(2, '0')}</span>
+                            {priority.title}
+                        </p>
+                        <p style={{ margin: '6px 0 0 20px', fontSize: 14, lineHeight: 1.5, color: C.inkSoft }}>{priority.body}</p>
+                    </div>
+                    <span style={{ flexShrink: 0, maxWidth: 300, padding: '9px 14px', borderRadius: 8, backgroundColor: '#FFFFFF', border: `1px solid ${C.line}`, fontSize: 14, fontWeight: 800, color: C.ink }}>
+                        {priority.metric}
+                    </span>
+                </div>
+            ))}
+        </Card>
+
+        <SourceNote>
+            {model.priorities.source === 'service' ? 'Recommendations written by the ArabyProphet report service from this period’s data.' : model.sourceLine}
+        </SourceNote>
+    </Slide>
+);
+
+// ---------------------------------------------------------------------------
+// Saved reports: channel view and method from the service response alone
+// ---------------------------------------------------------------------------
+
+const ServiceChannelsSlide = ({ model, logo, index, total }) => {
+    const channels = model.service.channels.filter((c) => c.mentions > 0);
+    const mentionTotal = channels.reduce((sum, c) => sum + c.mentions, 0);
+    const top = [...channels].sort((a, b) => b.mentions - a.mentions)[0];
+    const reachTotal = channels.reduce((sum, c) => sum + (c.reach || 0), 0);
+    const columns = [
+        { label: 'Channel', flex: 1 },
+        { label: 'Mentions', width: 150 },
+        { label: 'Reach', width: 110, align: 'right' },
+        { label: 'Average sentiment', width: 260, align: 'right' },
+        { label: 'Classification', width: 150, align: 'right' },
+    ];
+
+    return (
+        <Slide footer={model.footer} index={index} total={total}>
+            <SlideHeader
+                logo={logo}
+                number={index}
+                eyebrow="Coverage & channels"
+                title={top ? `${top.label} carried ${top.mentions} of ${mentionTotal} mentions` : 'Coverage by channel'}
+                subtitle="Per-channel totals and average sentiment as reported by the report service."
+            />
+
+            <Card style={{ flexShrink: 0, padding: '16px 22px' }}>
+                <TableHead columns={columns} />
+                {channels.map((c) => (
+                    <div key={c.id} style={{ display: 'flex', alignItems: 'center', padding: '18px 0', borderBottom: `1px solid ${C.line}` }}>
+                        <span style={{ flex: 1, fontSize: 15, fontWeight: 800 }}>{c.label}</span>
+                        <div style={{ width: 150, display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <div style={{ flex: 1, height: 10, borderRadius: 10, backgroundColor: C.track, overflow: 'hidden' }}>
+                                <div style={{ width: `${share(c.mentions, mentionTotal)}%`, height: '100%', borderRadius: 10, backgroundColor: C.green }} />
+                            </div>
+                            <span style={{ width: 44, textAlign: 'right', fontSize: 14, fontWeight: 800 }}>{formatFull(c.mentions)}</span>
+                        </div>
+                        <span style={{ width: 110, textAlign: 'right', fontSize: 14, fontWeight: 700 }}>{c.reach === null ? '—' : formatCompact(c.reach)}</span>
+                        <div style={{ width: 260, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14 }}>
+                            {c.score !== null && <DivergingBar value={c.score * 100} width={130} />}
+                            <span style={{ width: 60, textAlign: 'right', fontSize: 14, fontWeight: 800 }}>{c.score === null ? '—' : c.score.toFixed(3)}</span>
+                        </div>
+                        <span style={{ width: 150, textAlign: 'right', fontSize: 13.5, color: C.inkSoft }}>{c.classification || toneLabel(c.score)}</span>
+                    </div>
+                ))}
+            </Card>
+
+            <div style={{ marginTop: 16, ...grid('repeat(4, 1fr)', 16), flexShrink: 0 }}>
+                <KpiTile value={formatFull(mentionTotal)} label="Channel mentions" note={`${channels.length} of 4 channels with coverage`} color={C.green} />
+                <KpiTile value={reachTotal ? formatCompact(reachTotal) : '—'} label="Reported reach" note="Not unique people" color={C.blue} />
+                <KpiTile value={reachTotal && mentionTotal ? formatCompact(reachTotal / mentionTotal) : '—'} label="Reach per mention" note="How far an average item travelled" color={C.purple} />
+                <KpiTile value={top ? pct1(top.mentions, mentionTotal) : '—'} label="Largest channel share" note={top ? top.label : ''} color={C.orange} valueColor={C.brown} />
+            </div>
+
+            <div style={{ flex: 1 }} />
+            <SourceNote>Average sentiment runs from −1 to +1; the bar is scaled to ±1. Reach is the service’s estimate, not unique people.</SourceNote>
+        </Slide>
+    );
+};
+
+const toneLabel = (score) => (score === null ? 'Unscored' : Math.abs(score) < 0.05 ? 'Neutral' : score > 0 ? 'Positive' : 'Negative');
+
+const ServiceMethodSlide = ({ model, logo, index, total }) => (
+    <Slide footer={model.footer} index={index} total={total}>
+        <SlideHeader
+            logo={logo}
+            number={index}
+            eyebrow="Method & sources"
+            title="What the report can support"
+            subtitle={`${model.period.label}. Rebuilt from the saved report; item-level views are not stored with it.`}
+        />
+        <div style={{ flex: 1, minHeight: 0, ...grid('1.6fr 1fr', 20) }}>
+            <Card>
+                <CardLabel color={C.green}>Definitions</CardLabel>
+                {[
+                    ['Mentions and reach', 'Totals reported by the report service for the period. Reach is an estimate, not unique people.'],
+                    ['Average sentiment', 'Machine-assisted score from −1 to +1 per channel, read with the channel mix.'],
+                    ['Reputation score', 'The service’s 0-100 composite. Not a verified trust measure.'],
+                    ['Momentum', 'Unavailable without a comparable prior period.'],
+                    ['Not shown', 'Tone counts, themes, trend, geography and the stakeholder map need the item list, which saved reports do not keep. Generate the report from the Sentiment board for the full deck.'],
+                ].map(([term, text]) => (
+                    <p key={term} style={{ margin: '0 0 10px', fontSize: 13, lineHeight: 1.5, color: C.inkSoft }}>
+                        <strong style={{ color: C.ink }}>{term}.</strong> {text}
+                    </p>
+                ))}
+            </Card>
+            <Card>
+                <CardLabel color={C.brown}>Linked evidence  /  open source</CardLabel>
+                {model.evidence.map((item, i) => (
+                    <div key={`${item.title}-${i}`} style={{ padding: '9px 0', borderTop: i === 0 ? 'none' : `1px solid ${C.line}` }}>
+                        <p style={{ margin: 0, fontSize: 13, fontWeight: 800, color: C.blue }}>{clampText(item.source, 34)}</p>
+                        <p style={{ margin: '4px 0 0', fontSize: 12.5, lineHeight: 1.4, color: C.inkSoft }}>{clampText(item.title, 70)}</p>
+                    </div>
+                ))}
+                {model.evidence.length === 0 && <p style={{ margin: 0, fontSize: 13, color: C.muted }}>No linked items.</p>}
+            </Card>
+        </div>
+        <SourceNote>{model.sourceLine}</SourceNote>
+    </Slide>
+);
 
 // ---------------------------------------------------------------------------
 // Document
 // ---------------------------------------------------------------------------
 
+// Rendered off-screen at slide size; the exporter walks the [data-report-page]
+// nodes and puts one node on one PDF page.
 const ReputationReportDocument = React.forwardRef(({ model, logo }, ref) => {
     if (!model) return null;
+    // Slides marked `shared` are the sentiment deck's own and read the sentiment model.
+    const sentiment = model.base ? asSentimentModel(model) : null;
 
-    const hasPlatformDetail = model.channels.some(
-        (channel) => channel.role || channel.positiveTopics.length > 0 || channel.negativeTopics.length > 0
-    );
-
-    const pages = [
-        { key: 'cover', cover: true, node: <CoverPage model={model} logo={logo} /> },
-        { key: 'readout', node: <ReadoutPage model={model} /> },
-        model.channels.length > 0 && { key: 'channels', node: <ChannelPage model={model} /> },
-        model.channels.length > 0 && { key: 'sentiment', node: <SentimentPage model={model} /> },
-        hasPlatformDetail && { key: 'platforms', node: <PlatformPage model={model} /> },
-        (model.assets.length > 0 || model.pressures.length > 0) && { key: 'narrative', node: <NarrativePage model={model} /> },
-        model.strengths.length > 0 && { key: 'proof', node: <ProofPage model={model} /> },
-        (model.risks.length > 0 || model.opportunities.length > 0) && { key: 'risk', node: <RiskPage model={model} /> },
-        (model.recommendations.length > 0 || model.watchpoints.length > 0) && { key: 'recommendations', node: <RecommendationsPage model={model} /> },
-        { key: 'conclusion', node: <ConclusionPage model={model} /> },
-    ].filter(Boolean);
+    const slides = model.base
+        ? [
+            { key: 'cover', Component: CoverSlide },
+            { key: 'brief', Component: BriefSlide },
+            { key: 'signals', Component: SignalsSlide },
+            (model.base.terms.length > 0 || model.base.themes.rows.length > 0) && { key: 'narrative', Component: NarrativeSlide, shared: true },
+            model.base.trend.buckets.length > 0 && { key: 'trend', Component: TrendSlide, shared: true },
+            { key: 'geography', Component: GeographySlide, shared: true },
+            { key: 'stakeholders', Component: StakeholderSlide },
+            { key: 'risk', Component: RiskSlide },
+            model.evidenceLog.length > 0 && { key: 'workflow', Component: WorkflowSlide },
+            model.priorities.items.length > 0 && { key: 'priorities', Component: PrioritiesSlide },
+            { key: 'method', Component: MethodSlide, shared: true },
+        ]
+        : [
+            { key: 'cover', Component: CoverSlide },
+            { key: 'brief', Component: BriefSlide },
+            model.service.channels.some((c) => c.mentions > 0) && { key: 'channels', Component: ServiceChannelsSlide },
+            model.riskRows.length > 0 && { key: 'risk', Component: RiskSlide },
+            model.priorities.items.length > 0 && { key: 'priorities', Component: PrioritiesSlide },
+            { key: 'method', Component: ServiceMethodSlide },
+        ];
+    const visible = slides.filter(Boolean);
 
     return (
-        <div ref={ref} style={{ width: PAGE_WIDTH, backgroundColor: '#FFFFFF', fontFamily: FONT_BODY, color: C.ink }}>
-            {pages.map((page, index) => (page.cover ? (
-                <Sheet
-                    key={page.key}
-                    header={<BrandRule height={14} />}
-                    footerLeft="A product of Chain Reactions Africa"
-                    footerRight="Executive intelligence"
-                    footerRule={false}
-                >
-                    {page.node}
-                </Sheet>
-            ) : (
-                <Sheet
-                    key={page.key}
-                    header={<InteriorHeader logo={logo} brand={model.brand} edition="Reputation Intelligence" pageNumber={index + 1} />}
-                    footerLeft="ArabyProphet reputation intelligence - a product of Chain Reactions Africa"
-                    footerRight={model.period.label}
-                >
-                    {page.node}
-                </Sheet>
-            )))}
+        <div ref={ref} style={{ width: SLIDE_WIDTH, backgroundColor: '#FFFFFF', fontFamily: FONT_DECK, color: C.ink }}>
+            {visible.map(({ key, Component, shared }, i) => (
+                <Component key={key} model={shared ? sentiment : model} logo={logo} index={i + 1} total={visible.length} />
+            ))}
         </div>
     );
 });

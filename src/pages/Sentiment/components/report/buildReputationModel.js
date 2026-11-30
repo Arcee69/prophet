@@ -1,22 +1,35 @@
-import { formatCompact, formatFull, REPUTATION_COLORS as C } from './reportTheme';
+import { DECK_COLORS as C, clampText, formatFull } from './reportTheme';
+import {
+    buildReportModel,
+    byImpact,
+    countTones,
+    describeItem,
+    pct1,
+    periodLabel,
+    share,
+    sumBy,
+    validDate,
+} from './buildReportModel';
+import { getLocationName } from '../../../../utils/sentimentHelpers';
 
-// Turns the Reputation Intelligence API response, plus the board's own sentiment
-// payload, into the shape ReputationReportDocument renders.
+// Turns a Reputation Intelligence report into the slide deck ReputationReportDocument
+// renders.
 //
-// The response (`{ success, report_type, data }`) carries both measured figures and
-// written analysis. Measured figures prefer the response and fall back to the full,
-// uncapped sentiment payload, so the document still holds together if a figure is
-// missing. Written analysis only ever comes from the response: a section it does not
-// supply is left empty and its page is dropped from the document.
+// Two sources, in order of preference:
+//  - The board's own items (`mentions`), when the report is generated from the
+//    Sentiment board. The sentiment deck's model is built from them, so tone,
+//    themes, trend and geography are counted, and the stakeholder map, risk table
+//    and evidence log are measured against the same items.
+//  - The report service's response alone, when a saved report is rebuilt on My
+//    Reports. Its per-channel totals, reputation score, risks and recommendations
+//    carry the deck; slides that need items are dropped.
+//
+// The service's reputation score, status, risks and recommendations are shown
+// where it supplies them and labelled as the service's assessment.
 
-// Interaction rates used to model engagement from reach. The response carries no
-// engagement figure, so this is directional only and labelled as modelled in the PDF.
-export const CHANNEL_META = {
-    twitter: { key: 'twitter_sentiment', label: 'X', color: C.green, text: C.green, soft: C.greenSoft, line: C.greenLine, rate: 0.042 },
-    news: { key: 'news_sentiment', label: 'News', color: C.blue, text: C.blue, soft: C.blueSoft, line: C.blueLine, rate: 0.0035 },
-    youtube: { key: 'youtube_sentiment', label: 'YouTube', color: C.yellow, text: C.gold, soft: C.yellowSoft, line: C.yellowLine, rate: 0.055 },
-    linkedin: { key: 'linkedin_sentiment', label: 'LinkedIn', color: C.linkedin, text: C.linkedin, soft: C.linkedinSoft, line: C.linkedinLine, rate: 0.03 },
-};
+// ---------------------------------------------------------------------------
+// Shared readers (also used by the comparative edition and My Reports)
+// ---------------------------------------------------------------------------
 
 export const channelIdOf = (name) => {
     const value = String(name || '').toLowerCase().trim();
@@ -43,36 +56,15 @@ export const toneLabel = (score) => {
     return score > 0 ? 'Positive' : 'Negative';
 };
 
-// ---------------------------------------------------------------------------
-// Readers
-// ---------------------------------------------------------------------------
-
 const list = (value) => (Array.isArray(value) ? value : []);
-
 const str = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '');
-
 const strings = (value, limit) => list(value).map(str).filter(Boolean).slice(0, limit);
-
 const number = (value) => {
     if (value === null || value === undefined || value === '') return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
 };
-
-// Splits a paragraph into its first sentence and the rest, so one field can feed a
-// headline and body pair. The split needs whitespace after the stop, so figures like
-// "N7.913tn" stay whole.
-const splitLead = (value) => {
-    const clean = str(value).replace(/\s+/g, ' ');
-    const match = clean.match(/^(.+?[.!?])\s+(.+)$/);
-    return match ? { headline: match[1], body: match[2] } : { headline: clean, body: '' };
-};
-
 const capitalize = (value) => value.replace(/^\w/, (char) => char.toUpperCase());
-
-const joinList = (items) => (items.length <= 1
-    ? items.join('')
-    : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
 
 // A date-only string ("2026-09-01") parses as UTC midnight, which is the previous day
 // west of Greenwich, so it is read as local time instead.
@@ -103,286 +95,437 @@ export const unwrapReport = (body) => {
 };
 
 // ---------------------------------------------------------------------------
-// Channels
+// Stakeholder map
 // ---------------------------------------------------------------------------
 
-const buildChannels = (summary, report) => {
-    const totals = summary?.summary || {};
-    const platforms = list(report.sentiment_analysis?.platforms);
-    const chartReach = list(report.chart_data?.platform_reach);
-    const analysis = report.platform_analysis || {};
+// Keyword-mapped from headlines and snippets. An item can map to more than one group;
+// the tone shown is the item label, never the group's opinion.
+const STAKEHOLDERS = [
+    {
+        key: 'authorities',
+        short: 'Public authorities',
+        label: 'Public authorities',
+        color: C.green,
+        terms: ['government', 'ministry', 'minister', 'regulator', 'regulatory', 'commission', 'agency', 'senate', 'parliament',
+            'president', 'governor', 'approval', 'licence', 'license', 'permit', 'authority', 'authorities', 'federal',
+            'court', 'ruling', 'tribunal', 'arbitration', 'agreement', 'signs', 'deal'],
+    },
+    {
+        key: 'investors',
+        short: 'Investors',
+        label: 'Investors and markets',
+        color: C.blue,
+        terms: ['investor', 'investors', 'shares', 'shareholder', 'shareholders', 'stock', 'dividend', 'results', 'earnings',
+            'revenue', 'profit', 'pdmr', 'director', 'dealings', 'trading', 'analyst', 'analysts', 'bond', 'financing',
+            'acquisition', 'stake', 'valuation', 'listing'],
+    },
+    {
+        key: 'industry',
+        short: 'Industry peers',
+        label: 'Industry and technical peers',
+        color: C.purple,
+        terms: ['conference', 'summit', 'panel', 'technical', 'engineering', 'nape', 'exhibition', 'forum', 'industry',
+            'partner', 'partnership', 'contract', 'supplier', 'operator', 'presentation', 'webinar'],
+    },
+    {
+        key: 'communities',
+        short: 'Communities',
+        label: 'Communities and customers',
+        color: C.orange,
+        terms: ['community', 'communities', 'host', 'residents', 'customers', 'customer', 'youth', 'protest', 'farmers',
+            'villagers', 'csr', 'scholarship', 'consumers', 'tariff', 'outage', 'compensation'],
+    },
+];
 
-    let channels = Object.entries(CHANNEL_META)
-        .map(([id, meta]) => {
-            const stats = totals?.[meta.key] || {};
-            const platform = platforms.find((item) => channelIdOf(item?.platform) === id) || {};
-            const detail = analysis[id] || {};
-            const items = Array.isArray(summary?.sources?.[id]) ? summary.sources[id] : [];
-            const reportedReach = number(platform.reach) ?? number(chartReach.find((item) => channelIdOf(item?.label) === id)?.value);
-            const score = number(platform.average_score) ?? number(stats.average_score);
+const textOf = (mention) => `${mention.title || ''} ${mention.description || ''}`.toLowerCase();
+const wordPattern = (terms) => new RegExp(`(^|[^\\p{L}])(${terms.join('|')})($|[^\\p{L}])`, 'u');
 
-            return {
-                id,
-                ...meta,
-                mentions: number(platform.mentions) ?? (number(stats.mentions) || items.length),
-                reportedReach,
-                reach: reportedReach ?? items.reduce((sum, item) => sum + (number(item?.statistics?.viewCount) || 0), 0),
-                score,
-                toneLabel: str(platform.classification) || toneLabel(score),
-                role: str(detail.role),
-                risk: str(detail.reputation_risk),
-                analysis: str(detail.analysis) || str(platform.analysis),
-                positiveTopics: strings(detail.key_positive_topics, 5),
-                negativeTopics: strings(detail.key_negative_topics, 5),
-            };
-        })
-        .filter((channel) => channel.mentions > 0);
+const buildStakeholders = (mentions) => {
+    const total = mentions.length;
+    const mapped = new Set();
+    const groups = STAKEHOLDERS.map((group) => {
+        const pattern = wordPattern(group.terms);
+        const items = mentions.filter((m) => pattern.test(textOf(m)));
+        items.forEach((m) => mapped.add(m));
+        const top = [...items].sort(byImpact)[0];
+        return {
+            key: group.key,
+            label: group.label,
+            short: group.short,
+            color: group.color,
+            items: items.length,
+            share: share(items.length, total),
+            tones: countTones(items),
+            actions: sumBy(items, (m) => m.engagement),
+            views: sumBy(items, (m) => m.views),
+            top: top ? describeItem(top) : null,
+        };
+    });
+    return { groups, unmapped: total - mapped.size, total };
+};
 
-    // Without channel-level reach, item view counts only cover the items that expose
-    // them, so they are used for the split and scaled to the summary's total reach.
-    const summaryReach = number(totals.total_reach ?? totals.estimated_reach);
-    const viewTotal = channels.reduce((sum, channel) => sum + channel.reach, 0);
-    if (summaryReach && viewTotal > 0 && channels.every((channel) => channel.reportedReach === null)) {
-        channels = channels.map((channel) => ({ ...channel, reach: (channel.reach / viewTotal) * summaryReach }));
-    }
+// ---------------------------------------------------------------------------
+// Service sections
+// ---------------------------------------------------------------------------
 
-    const mentionTotal = channels.reduce((sum, channel) => sum + channel.mentions, 0);
-    const reachTotal = channels.reduce((sum, channel) => sum + channel.reach, 0);
+const readService = (r) => {
+    const overview = r.reputation_overview || {};
+    const exec = r.executive_summary || {};
+    const audience = r.audience_and_visibility || {};
+    const outlook = r.reputation_outlook || {};
+    const platforms = list(r.sentiment_analysis?.platforms);
 
     return {
-        mentionTotal,
-        reachTotal,
-        channels: channels.map((channel) => ({
-            ...channel,
-            volumeShare: mentionTotal > 0 ? (channel.mentions / mentionTotal) * 100 : 0,
-            reachShare: reachTotal > 0 ? (channel.reach / reachTotal) * 100 : 0,
-        })),
+        score: number(overview.reputation_score) ?? number(exec.reputation_score),
+        status: str(overview.reputation_status),
+        risk: str(overview.risk_level),
+        visibility: str(overview.visibility_status),
+        outlook: str(outlook.outlook),
+        confidence: str(outlook.confidence),
+        mentions: number(audience.total_mentions),
+        reach: number(audience.total_reach),
+        sentiment: number(r.sentiment_analysis?.overall?.average_score),
+        sentimentLabel: str(r.sentiment_analysis?.overall?.classification),
+        channels: ['news', 'twitter', 'youtube', 'linkedin'].map((id) => {
+            const row = platforms.find((item) => channelIdOf(item?.platform) === id) || {};
+            return {
+                id,
+                label: { news: 'Online news', twitter: 'X', youtube: 'YouTube', linkedin: 'LinkedIn' }[id],
+                mentions: number(row.mentions) ?? 0,
+                reach: number(row.reach),
+                score: number(row.average_score),
+                classification: str(row.classification),
+            };
+        }),
+        risks: list(r.reputation_risks)
+            .map((item) => ({
+                title: str(item?.title),
+                severity: str(item?.severity),
+                platform: str(item?.platform),
+                impact: str(item?.potential_impact),
+                response: str(item?.recommended_response),
+            }))
+            .filter((item) => item.title)
+            .slice(0, 4),
+        opportunities: list(r.reputation_opportunities)
+            .map((item) => ({ title: str(item?.title), action: str(item?.recommended_action) || str(item?.description) }))
+            .filter((item) => item.title)
+            .slice(0, 2),
+        recommendations: list(r.strategic_recommendations)
+            .map((item, index) => ({
+                rank: number(item?.priority) ?? index + 1,
+                order: index,
+                title: str(item?.recommendation),
+                reason: str(item?.reason),
+                impact: str(item?.expected_impact),
+            }))
+            .filter((item) => item.title)
+            .sort((a, b) => (a.rank - b.rank) || (a.order - b.order))
+            .slice(0, 4),
+        watchpoints: strings(outlook.key_watchpoints, 4),
+        sources: list(r.evidence_and_methodology?.source_references || r.source_references)
+            .map((item) => ({ title: str(item?.title), source: str(item?.platform) || str(item?.url), date: '' }))
+            .filter((item) => item.title)
+            .slice(0, 4),
     };
 };
 
-const definitionsFor = ({ channelNames, engagement }) => [
-    { label: 'Mentions', body: `Public items captured across ${channelNames} during the monitoring period.` },
-    { label: 'Estimated reach', body: 'Potential audience exposure from source and account-level reach estimates; not unique people.' },
-    {
-        label: 'Estimated engagement',
-        body: engagement === null
-            ? 'Not available for this period: channel reach was too sparse to model interactions.'
-            : `Directional proxy of ${formatCompact(engagement)} based on reach-weighted channel assumptions, not certified interactions.`,
-    },
-    { label: 'Sentiment', body: 'Average machine-assisted directional score, interpreted with narrative context and channel mix.' },
-    { label: 'Reputation score', body: 'Composite 0-100 view of sentiment, visibility quality, risk exposure and proof strength.' },
-    { label: 'Risk level', body: 'Assessment of public relevance, amplification speed, credibility exposure and likely persistence.' },
-];
+const PRIORITY_COLOR = { high: C.red, medium: C.orange, low: C.blue };
 
 // ---------------------------------------------------------------------------
 
-export const buildReputationModel = ({ brand, summary = {}, response, startDate, endDate }) => {
+export const buildReputationModel = ({ brand, summary = {}, mentions = [], response, startDate, endDate }) => {
     const report = unwrapReport(response);
     const r = report || {};
-    const totals = summary?.summary || {};
-
     const meta = r.report_metadata || {};
-    const exec = r.executive_summary || {};
-    const overview = r.reputation_overview || {};
-    const audience = r.audience_and_visibility || {};
-    const sentimentNode = r.sentiment_analysis || {};
-    const drivers = r.conversation_drivers || {};
-    const outlookNode = r.reputation_outlook || {};
-    const locationNode = r.location_insights || {};
+    const range = meta.reporting_period || {};
+    const start = validDate(startDate) ? startDate : range.start_date && toDate(range.start_date);
+    const end = validDate(endDate) ? endDate : range.end_date && toDate(range.end_date);
+    const brandName = str(meta.brand_name) || brand || '—';
+    const service = readService(r);
 
-    const brandName = str(meta.brand_name) || brand;
-    const period = formatPeriod(meta.reporting_period?.start_date || startDate, meta.reporting_period?.end_date || endDate);
-
-    // Measured figures
-    const { channels, mentionTotal, reachTotal } = buildChannels(summary, r);
-    const reachKnown = reachTotal > 0;
-    const mentions = number(audience.total_mentions) ?? number(totals.total_mentions) ?? mentionTotal;
-    const reach = number(audience.total_reach) ?? number(totals.total_reach ?? totals.estimated_reach) ?? reachTotal;
-    const engagement = reachKnown
-        ? Math.round(channels.reduce((sum, channel) => sum + channel.reach * channel.rate, 0))
+    const itemsMode = mentions.length > 0;
+    const base = itemsMode
+        ? buildReportModel({ brands: [brandName], summaries: [summary], mentionsByBrand: [mentions], startDate: start, endDate: end, getLocationName })
         : null;
 
-    const weightedScore = mentionTotal > 0 && channels.some((channel) => channel.score !== null)
-        ? channels.reduce((sum, channel) => sum + (channel.score || 0) * channel.mentions, 0) / mentionTotal
-        : null;
-    const sentiment = number(sentimentNode.overall?.average_score) ?? number(totals.average_score) ?? weightedScore;
-    const sentimentPoints = Math.round((sentiment || 0) * 100);
-    const sentimentLabel = str(sentimentNode.overall?.classification) || toneLabel(sentiment);
+    const L = clampText(brandName, 26);
+    const total = base ? base.tone.total : (service.mentions ?? sumBy(service.channels, (c) => c.mentions));
 
-    const volumeLeader = [...channels].sort((a, b) => b.mentions - a.mentions)[0] || null;
-    const reachLeader = reachKnown ? [...channels].sort((a, b) => b.reach - a.reach)[0] : null;
-    const channelNames = joinList(channels.map((channel) => channel.label)) || 'the monitored channels';
-
-    // Headline judgement
-    const score = number(overview.reputation_score) ?? number(exec.reputation_score);
-    const status = str(overview.reputation_status);
-    const statuses = {
-        visibility: str(overview.visibility_status),
-        risk: str(overview.risk_level),
-        sentiment: str(overview.sentiment_status),
-        confidence: str(outlookNode.confidence),
+    // Lead theme: the most common. Watch theme: among themes with at least two
+    // items, the one with the lowest positive share - the issue to keep apart.
+    const themeRows = base ? base.themes.rows : [];
+    const leadTheme = themeRows[0] || null;
+    const watchTheme = [...themeRows]
+        .filter((t) => t.items >= 2 && t.positivePct !== null && t !== leadTheme)
+        .sort((a, b) => (a.positivePct - b.positivePct) || (b.items - a.items))[0]
+        || ([...themeRows].filter((t) => t.positivePct !== null).sort((a, b) => a.positivePct - b.positivePct)[0] ?? null);
+    const watchToneLine = (theme) => {
+        if (!theme?.tones) return '';
+        const { positive, neutral, negative, scored } = theme.tones;
+        if (scored === 0) return 'Not scored';
+        if (neutral === scored) return `All ${scored} coded neutral`;
+        return `${positive} positive / ${neutral} neutral / ${negative} negative`;
     };
-    const outlook = str(outlookNode.outlook);
-    const assessment = splitLead(exec.overall_reputation_assessment);
 
-    const tagline = [
-        statuses.visibility && `${capitalize(statuses.visibility)} visibility.`,
-        statuses.risk && `${capitalize(statuses.risk)} risk.`,
-        outlook && `${capitalize(outlook)}.`,
-    ].filter(Boolean).join(' ');
+    const peak = base?.trend.peak || null;
+    const peakShare = peak ? share(peak.total, total) : null;
+    const peakName = peak ? (peak.isFirst && base.trend.granularity === 'week' ? 'First-week' : `Peak ${base.trend.granularity === 'week' ? 'week' : 'day'}`) : '';
 
-    // Conversation drivers, strengths, risks, opportunities, recommendations
-    const driver = (item) => ({
-        title: str(item?.topic),
-        detail: str(item?.description),
-        weight: str(item?.impact),
-        platform: str(item?.platform),
-    });
-    const assets = list(drivers.positive_drivers).map(driver).filter((item) => item.title).slice(0, 6);
-    const pressures = list(drivers.negative_drivers).map(driver).filter((item) => item.title).slice(0, 6);
+    // The theme most present in the busiest window, to explain the peak.
+    const peakDriver = (() => {
+        if (!peak || !peak.from) return null;
+        const inPeak = (m) => {
+            if (!validDate(m.publishedAt)) return false;
+            const day = new Date(m.publishedAt);
+            day.setHours(0, 0, 0, 0);
+            return day >= peak.from && day <= peak.to;
+        };
+        return themeRows
+            .map((t) => ({ theme: t, items: t.matches.filter(inPeak).length }))
+            .sort((a, b) => b.items - a.items)[0];
+    })();
 
-    const strengths = list(r.key_reputation_strengths)
-        .map((item) => ({ title: str(item?.title), body: str(item?.description), evidence: str(item?.evidence) }))
-        .filter((item) => item.title)
-        .slice(0, 4);
+    const stakeholders = itemsMode ? buildStakeholders(mentions) : null;
 
-    const risks = list(r.reputation_risks)
-        .map((item) => ({
-            name: str(item?.title),
-            severity: str(item?.severity),
-            platform: str(item?.platform),
-            impact: str(item?.potential_impact),
-            response: str(item?.recommended_response),
-        }))
-        .filter((item) => item.name)
-        .slice(0, 5);
+    // Status: the service's assessment when it gives one, otherwise from the counts.
+    const negShare = base ? base.tone.pct.negative : 0;
+    const dataStatus = !base
+        ? null
+        : negShare >= 15 ? 'Act' : base.tone.negative > 0 || (watchTheme && watchTheme.positivePct < 25) ? 'Watch' : 'Stable';
+    const status = {
+        label: capitalize(service.status) || dataStatus || '—',
+        source: service.status ? 'service' : 'data',
+        level: levelOf(service.risk || (dataStatus === 'Act' ? 'high' : dataStatus === 'Stable' ? 'low' : 'medium')),
+    };
 
-    const opportunities = list(r.reputation_opportunities)
-        .map((item) => ({ title: str(item?.title), body: str(item?.recommended_action) || str(item?.description) }))
-        .filter((item) => item.title)
-        .slice(0, 4);
-
-    const recommendations = list(r.strategic_recommendations)
-        .map((item, index) => ({
-            priority: number(item?.priority) ?? index + 1,
-            title: str(item?.recommendation),
-            reason: str(item?.reason),
-            impact: str(item?.expected_impact),
-        }))
-        .filter((item) => item.title)
-        .sort((a, b) => a.priority - b.priority)
-        .slice(0, 6);
-
-    const sectionText = (name) => str(
-        list(r.report_sections).find((section) => str(section?.section).toLowerCase() === name)?.content
-    );
-
-    // Sentiment and trust split
-    const measuredInterpretation = !volumeLeader
-        ? ''
-        : reachLeader && reachLeader.id !== volumeLeader.id
-            ? `The channel producing ${volumeLeader.volumeShare.toFixed(1)}% of mentions is ${volumeLeader.toneLabel.toLowerCase()}. The channel producing ${reachLeader.reachShare.toFixed(1)}% of reach is ${reachLeader.toneLabel.toLowerCase()}.`
-            : `${volumeLeader.label} produces ${volumeLeader.volumeShare.toFixed(1)}% of mentions and reads ${volumeLeader.toneLabel.toLowerCase()}.`;
-
-    const trustCards = [
-        status && {
-            label: 'Reputation status',
-            verdict: status,
-            body: score === null ? '' : `Composite reputation score of ${Math.round(score)}/100.`,
-            tone: score === null ? 'neutral' : score >= 70 ? 'positive' : score >= 50 ? 'warning' : 'negative',
+    // Risk and opportunity table.
+    const evidenceFor = (title) => {
+        const lower = title.toLowerCase();
+        const theme = themeRows.find((t) => lower.includes(t.label.toLowerCase()));
+        return theme ? `${plural(theme.items, 'item')} · ${theme.positivePct === null ? 'unscored' : `${theme.positivePct.toFixed(0)}% positive`}` : '';
+    };
+    const serviceRows = [
+        ...service.risks.map((risk) => ({
+            title: risk.title,
+            kind: 'risk',
+            priority: capitalize(risk.severity) || 'Medium',
+            level: levelOf(risk.severity),
+            evidence: evidenceFor(risk.title) || risk.platform || '—',
+            signal: risk.response || risk.impact,
+        })),
+        ...service.opportunities.map((opp) => ({
+            title: opp.title,
+            kind: 'opportunity',
+            priority: 'Opportunity',
+            level: 'low',
+            evidence: evidenceFor(opp.title) || '—',
+            signal: opp.action,
+        })),
+    ].slice(0, 5);
+    const dataRows = !base ? [] : [
+        watchTheme && {
+            title: `“${clampText(watchTheme.label, 28)}” coverage`,
+            kind: 'risk',
+            priority: watchTheme.tones?.negative > 0 ? 'High' : 'Watch',
+            level: watchTheme.tones?.negative > 0 ? 'high' : 'medium',
+            evidence: `${plural(watchTheme.items, 'item')} · ${watchTheme.positivePct.toFixed(0)}% positive`,
+            signal: 'A formal notice, ruling or filing; any rise in negative items',
         },
-        sentiment !== null && {
-            label: 'Sentiment',
-            verdict: sentimentLabel,
-            body: statuses.sentiment,
-            tone: sentiment <= -0.05 ? 'negative' : sentiment >= 0.05 ? 'positive' : 'neutral',
+        base.tone.negative > 0 && (() => {
+            const channel = [...base.channels].sort((a, b) => b.tones.negative - a.tones.negative)[0];
+            return {
+                title: `Negative items on ${channel.label}`,
+                kind: 'risk',
+                priority: negShare >= 15 ? 'High' : 'Medium',
+                level: negShare >= 15 ? 'high' : 'medium',
+                evidence: `${channel.tones.negative} of ${base.tone.negative} negative items`,
+                signal: 'Repeat coverage or pickup by a second outlet',
+            };
+        })(),
+        leadTheme && leadTheme !== watchTheme && {
+            title: `“${clampText(leadTheme.label, 28)}” narrative`,
+            kind: 'opportunity',
+            priority: 'Opportunity',
+            level: 'low',
+            evidence: `${plural(leadTheme.items, 'item')} · ${leadTheme.positivePct === null ? 'unscored' : `${leadTheme.positivePct.toFixed(0)}% positive`}`,
+            signal: 'A documented milestone that can be cited',
         },
-        statuses.visibility && {
-            label: 'Visibility',
-            verdict: capitalize(statuses.visibility),
-            body: splitLead(audience.visibility_analysis).headline,
-            tone: { high: 'positive', medium: 'neutral', low: 'warning' }[levelOf(statuses.visibility)],
-        },
-        statuses.risk && {
-            label: 'Risk level',
-            verdict: capitalize(statuses.risk),
-            body: risks.length > 0 ? `${risks.length} active reputation risks, led by ${risks[0].name.toLowerCase()}.` : '',
-            tone: { high: 'negative', medium: 'warning', low: 'positive' }[levelOf(statuses.risk)],
+        share(base.geography.tagged, base.geography.total) < 50 && {
+            title: 'Location metadata gap',
+            kind: 'risk',
+            priority: 'Low',
+            level: 'low',
+            evidence: `${pct1(base.geography.tagged, base.geography.total)} country-tagged`,
+            signal: 'Tagged share above 50% before any regional read',
         },
     ].filter(Boolean);
+    const riskRows = serviceRows.length ? serviceRows : dataRows;
 
-    const engagementNote = engagement === null
-        ? 'Per-channel reach was not available for this period, so engagement could not be modelled.'
-        : `Engagement is calibrated from channel reach using category interaction assumptions: ${channels.map((c) => `${c.label} ${+(c.rate * 100).toFixed(2)}%`).join(', ')}. It is directional and should not be read as a publisher-certified count.`;
+    // Evidence log: the most visible items behind the watch and lead themes.
+    const evidenceLog = (() => {
+        if (!base) return [];
+        const rows = [];
+        const seen = new Set();
+        [watchTheme, leadTheme].filter(Boolean).forEach((theme) => {
+            [...theme.matches].sort(byImpact).slice(0, 3).forEach((m) => {
+                if (seen.has(m)) return;
+                seen.add(m);
+                rows.push({ ...describeItem(m), theme: theme.label });
+            });
+        });
+        [...mentions].sort(byImpact).forEach((m) => {
+            if (rows.length >= 6 || seen.has(m)) return;
+            seen.add(m);
+            rows.push({ ...describeItem(m), theme: '—' });
+        });
+        return rows.slice(0, 6);
+    })();
 
-    const locationAnalysis = locationNode.available ? str(locationNode.analysis) : '';
-    const analyticalNote = [
-        `Coverage: ${period}.`,
-        `The intelligence view includes ${formatFull(mentions)} mentions${reach > 0 ? ` and ${formatCompact(reach)} estimated reach` : ''} across ${channelNames}.`,
-        `Reposts, repeated narratives and unrelated uses of the ${brandName} name may affect raw volume.`,
-        locationAnalysis || 'Location signals were too sparse for geographic conclusions.',
-        engagement === null ? '' : 'All modelled metrics are labelled.',
-    ].filter(Boolean).join(' ');
+    // Priorities: the service's recommendations, else from the data.
+    const priorities = service.recommendations.length
+        ? {
+            source: 'service',
+            items: service.recommendations.map((rec) => ({
+                title: clampText(rec.title, 64),
+                body: clampText(rec.reason, 150),
+                metric: clampText(rec.impact || `Priority ${rec.rank}`, 34),
+                color: [C.red, C.green, C.blue, C.purple][Math.min(3, rec.rank - 1)] || C.blue,
+            })),
+        }
+        : {
+            source: 'data',
+            items: !base ? [] : [
+                watchTheme && {
+                    title: `Keep a dated fact sheet for “${clampText(watchTheme.label, 24)}”`,
+                    body: 'Log confirmed facts separately from media speculation and review on any formal filing or ruling.',
+                    metric: `${plural(watchTheme.items, 'item')} · ${watchTheme.positivePct.toFixed(0)}% pos`,
+                    color: C.red,
+                },
+                leadTheme && leadTheme !== watchTheme && {
+                    title: `Publish “${clampText(leadTheme.label, 24)}” evidence in stages`,
+                    body: 'Separate agreement, approvals, financing and delivery; cite the milestone and its owner.',
+                    metric: `${plural(leadTheme.items, 'item')} · ${leadTheme.positivePct === null ? '—' : `${leadTheme.positivePct.toFixed(0)}% pos`}`,
+                    color: C.green,
+                },
+                stakeholders && stakeholders.groups.some((g) => g.items === 0) && {
+                    title: 'Broaden direct stakeholder evidence',
+                    body: `No items mapped to ${stakeholders.groups.filter((g) => g.items === 0).map((g) => g.label.toLowerCase()).join(' or ')}. Collect primary material rather than inferring reaction from tone.`,
+                    metric: `${stakeholders.groups.filter((g) => g.items === 0).length} groups with 0 items`,
+                    color: C.blue,
+                },
+                {
+                    title: 'Set a baseline before scoring reputation',
+                    body: 'Use a comparable prior period and verified trust inputs before reporting an index or momentum.',
+                    metric: 'No prior-period baseline',
+                    color: C.purple,
+                },
+            ].filter(Boolean).slice(0, 4),
+        };
 
-    const leaderWithRoles = (leader) => (leader ? channels.find((channel) => channel.id === leader.id) : null);
+    // Copy - one sentence per slide, from the counts.
+    const verdict = base
+        ? [
+            leadTheme ? `“${leadTheme.label}” led coverage with ${leadTheme.items} of ${total} items.` : `${formatFull(total)} items were screened.`,
+            watchTheme && watchTheme !== leadTheme ? `“${watchTheme.label}” (${plural(watchTheme.items, 'item')}, ${watchTheme.positivePct.toFixed(0)}% positive) is a separate issue to monitor.` : '',
+            base.tone.negative > 0 ? `${plural(base.tone.negative, 'negative item')} recorded.` : 'No negative items were recorded.',
+            'Coverage tone does not establish stakeholder trust.',
+        ].filter(Boolean).join(' ')
+        : [
+            str(r.executive_summary?.headline),
+            service.score !== null ? `The report service scores reputation at ${Math.round(service.score)}/100.` : '',
+            service.risks.length ? `${plural(service.risks.length, 'risk')} flagged, led by ${service.risks[0].title.toLowerCase()}.` : '',
+        ].filter(Boolean).join(' ') || `${formatFull(total)} mentions in the period.`;
+
+    const separate = leadTheme && watchTheme && leadTheme !== watchTheme;
+    const groupsByItems = stakeholders ? [...stakeholders.groups].sort((a, b) => b.items - a.items) : [];
+    const silent = stakeholders ? stakeholders.groups.filter((g) => g.items === 0) : [];
+
+    const titles = {
+        brief: separate
+            ? `“${clampText(leadTheme.label, 22)}” and “${clampText(watchTheme.label, 22)}” need separate responses`
+            : leadTheme ? `${L}’s coverage centred on “${clampText(leadTheme.label, 26)}”` : `${L}’s reputation readout`,
+        signals: base && base.tone.positive > 0
+            ? `${base.tone.positive} positive mentions do not establish stakeholder trust`
+            : 'Coverage tone is measured; trust is not',
+        stakeholders: groupsByItems[0]?.items
+            ? `${groupsByItems[0].short} drew ${groupsByItems[0].items} of ${total} items${silent.length ? `; ${silent[0].short.toLowerCase()} gave no direct signal` : ''}`
+            : 'No stakeholder group was clearly visible',
+        risk: riskRows[0]
+            ? `${clampText(riskRows.find((row) => row.kind === 'risk')?.title || riskRows[0].title, 40)} is the priority watchpoint`
+            : 'No priority watchpoint in this period',
+        workflow: separate
+            ? `“${clampText(leadTheme.label, 20)}” and “${clampText(watchTheme.label, 20)}” claims need separate sign-off`
+            : 'Each claim needs a source and sign-off before it is repeated',
+        priorities: priorities.source === 'service' ? 'Priorities for the next monitoring period' : 'Verify updates and keep the facts current',
+    };
+
+    const takeaways = {
+        signals: base
+            ? `${base.tone.positive} positive, ${base.tone.neutral} neutral and ${base.tone.negative} negative items. Use them to prompt an evidence review, not as a proxy for confidence.`
+            : '',
+        narrative: separate
+            ? `“${leadTheme.label}” led on volume (${leadTheme.items}); “${watchTheme.label}” carried the weakest tone at ${watchTheme.positivePct.toFixed(0)}% positive.`
+            : '',
+        trend: peak
+            ? `${peak.label} carried ${peak.total} of ${total} items${peakDriver?.items ? `, led by “${peakDriver.theme.label}” (${peakDriver.items})` : ''}. Timing is not evidence of a change in trust.`
+            : '',
+        stakeholders: stakeholders
+            ? `${stakeholders.unmapped} of ${total} items mapped to no group. Reactions are not inferred from coverage tone.`
+            : '',
+        risk: base
+            ? (base.tone.negative === 0
+                ? 'No negative items in this sample, so no active media crisis is evidenced. A verified legal or operating event would change the assessment.'
+                : `${plural(base.tone.negative, 'negative item')} (${base.tone.pct.negative.toFixed(1)}%) in this sample. Review each against its source before responding.`)
+            : 'Priorities and responses are the report service’s assessment from the monitored data.',
+        workflow: 'Label an agreement, procedural step or milestone as such; do not present it as delivery or resolution.',
+    };
+
+    const readout = {
+        headline: separate ? 'Opportunity and scrutiny coexist' : base && base.tone.negative > 0 ? 'Scrutiny needs a response' : 'Coverage is visible, not yet tested',
+        body: base
+            ? [
+                leadTheme ? `“${leadTheme.label}” gives a narrative to build on (${plural(leadTheme.items, 'item')}).` : '',
+                separate ? `“${watchTheme.label}” is a separate issue (${watchToneLine(watchTheme).toLowerCase()}).` : '',
+                'Keep milestone and issue communications distinct, each with an owner and a source.',
+            ].filter(Boolean).join(' ')
+            : str(r.executive_summary?.summary) || verdict,
+    };
+
+    const generatedOn = new Date();
+    const generatedLabel = generatedOn.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 
     return {
         hasReport: Boolean(report),
         brand: brandName,
-        period: { label: period },
-
-        metrics: {
-            mentions,
-            reach,
-            engagement,
-            sentiment,
-            sentimentSignal: sentimentPoints > 0 ? `+${sentimentPoints}` : `${sentimentPoints}`,
-            sentimentLabel,
+        itemsMode,
+        base,
+        total,
+        period: {
+            label: str(range.label) || periodLabel(start, end),
+            short: periodLabel(start, end, true),
         },
-        channels,
-        channelMentions: mentionTotal,
-        reachTotal,
-        reachKnown,
-        leaders: { volume: leaderWithRoles(volumeLeader), reach: leaderWithRoles(reachLeader) },
-        engagementNote,
-
-        score,
+        footer: `ArabyProphet  /  ${clampText(brandName, 36)}  /  Reputation Intelligence  /  ${periodLabel(start, end, true)}`,
+        sourceLine: itemsMode
+            ? base.sourceLine
+            : `Source: ArabyProphet report service. Rebuilt ${generatedLabel}.`,
+        service,
+        leadTheme,
+        watchTheme,
+        watchToneLine: watchToneLine(watchTheme),
+        peak: peak ? { ...peak, share: peakShare, name: peakName } : null,
+        stakeholders,
         status,
-        statuses,
-        tagline,
-        signal: {
-            headline: str(exec.headline) || assessment.headline,
-            body: str(exec.headline) ? str(exec.overall_reputation_assessment) : assessment.body,
-        },
-
-        readout: {
-            position: splitLead(overview.narrative),
-            moved: pressures.slice(0, 3).map((item) => item.title),
-            helped: assets.slice(0, 3).map((item) => item.title),
-            watch: strings(drivers.emerging_topics, 3),
-            findings: strings(exec.key_findings, 6),
-        },
-
-        interpretation: { headline: measuredInterpretation, body: str(sentimentNode.sentiment_interpretation) },
-        trustCards,
-
-        assets,
-        pressures,
-        emergingTopics: strings(drivers.emerging_topics, 6),
-        strengths,
-
-        risks,
-        opportunities,
-        riskSummary: sectionText('strengths and risks'),
-
-        recommendations,
-        watchpoints: strings(outlookNode.key_watchpoints, 6),
-
-        conclusion: { headline: assessment.headline, body: str(exec.summary) },
-        outlook: { headline: outlook, body: str(outlookNode.next_period_expectation), confidence: statuses.confidence },
-        definitions: definitionsFor({ channelNames, engagement }),
-        analyticalNote,
+        riskRows,
+        riskSource: serviceRows.length ? 'service' : 'data',
+        evidenceLog,
+        evidence: base ? base.method.evidence : service.sources,
+        priorities,
+        copy: { verdict, titles, takeaways, readout },
+        priorityColor: PRIORITY_COLOR,
     };
 };
+
+const plural = (n, word) => `${formatFull(n)} ${word}${n === 1 ? '' : 's'}`;
 
 export default buildReputationModel;
