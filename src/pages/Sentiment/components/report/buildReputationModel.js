@@ -1,31 +1,21 @@
-import { DECK_COLORS as C, clampText, formatFull } from './reportTheme';
-import {
-    buildReportModel,
-    byImpact,
-    countTones,
-    describeItem,
-    pct1,
-    periodLabel,
-    share,
-    sumBy,
-    validDate,
-} from './buildReportModel';
-import { getLocationName } from '../../../../utils/sentimentHelpers';
+import { clampText, formatCompact, formatFull } from './reportTheme';
+import { formatViews, signed1, sumBy, validDate } from './buildReportModel';
+import buildSentimentModel, { SENTIMENT_CHANNELS, describe } from './buildSentimentModel';
+import { getLocationName, toneOf } from '../../../../utils/sentimentHelpers';
 
-// Turns a Reputation Intelligence report into the slide deck ReputationReportDocument
-// renders.
+// Turns a Reputation Intelligence report into the deck ReputationReportDocument
+// renders on the client's December 2026 template.
 //
-// Two sources, in order of preference:
-//  - The board's own items (`mentions`), when the report is generated from the
-//    Sentiment board. The sentiment deck's model is built from them, so tone,
-//    themes, trend and geography are counted, and the stakeholder map, risk table
-//    and evidence log are measured against the same items.
-//  - The report service's response alone, when a saved report is rebuilt on My
-//    Reports. Its per-channel totals, reputation score, risks and recommendations
-//    carry the deck; slides that need items are dropped.
+// Generated from the board, every figure is counted from the brand's screened items
+// through the Sentiment Intelligence model (tone, channels, topics, daily movement,
+// location tags), and each slide's findings are built from those counts. The report
+// service's written analysis (position, drivers, strengths, platform roles, risks,
+// opportunities, recommendations, outlook) is used where it supplies it; where it
+// does not, a line built from the same figures takes its place.
 //
-// The service's reputation score, status, risks and recommendations are shown
-// where it supplies them and labelled as the service's assessment.
+// Rebuilt on My Reports from a saved response, there is no item list: totals come
+// from the service, the written sections carry the deck, and slides that need item
+// counts are left out.
 
 // ---------------------------------------------------------------------------
 // Shared readers (also used by the comparative edition and My Reports)
@@ -48,14 +38,6 @@ export const levelOf = (value) => {
     return 'medium';
 };
 
-export const toneLabel = (score) => {
-    if (score === null || score === undefined) return 'Unscored';
-    const magnitude = Math.abs(score);
-    if (magnitude < 0.05) return 'Neutral';
-    if (magnitude < 0.1) return score > 0 ? 'Mildly positive' : 'Mildly negative';
-    return score > 0 ? 'Positive' : 'Negative';
-};
-
 const list = (value) => (Array.isArray(value) ? value : []);
 const str = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '');
 const strings = (value, limit) => list(value).map(str).filter(Boolean).slice(0, limit);
@@ -64,7 +46,6 @@ const number = (value) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
 };
-const capitalize = (value) => value.replace(/^\w/, (char) => char.toUpperCase());
 
 // A date-only string ("2026-09-01") parses as UTC midnight, which is the previous day
 // west of Greenwich, so it is read as local time instead.
@@ -95,142 +76,485 @@ export const unwrapReport = (body) => {
 };
 
 // ---------------------------------------------------------------------------
-// Stakeholder map
+// Small helpers
 // ---------------------------------------------------------------------------
 
-// Keyword-mapped from headlines and snippets. An item can map to more than one group;
-// the tone shown is the item label, never the group's opinion.
+const NUMBER_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+const Lead = (n) => (n >= 0 && n <= 10 ? NUMBER_WORDS[n] : formatFull(n));
+const plural = (n, one, many = `${one}s`) => `${formatFull(n)} ${n === 1 ? one : many}`;
+const listOf = (parts) => (parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+const inline = (label) => (label === 'Online news' ? 'online news' : label);
+const toneOfItem = (m) => (typeof m.sentiment === 'number' ? toneOf(m.sentiment) : null);
+const byVisibility = (a, b) => (b.views - a.views) || (b.engagement - a.engagement);
+const SMALL_SAMPLE = 30;
+// Tile figures stay exact, as in the template, until they would no longer fit.
+const exact = (n) => (Math.abs(n) < 100_000_000 ? formatFull(n) : formatCompact(n));
+
+// "Headline sentence. The rest." -> { title, body }.
+const splitLead = (text) => {
+    const clean = str(text);
+    if (!clean) return null;
+    const match = clean.match(/^(.+?[.!?])\s+(.+)$/s);
+    return match ? { title: match[1], body: match[2] } : { title: clean, body: '' };
+};
+
+// A link line under a card: "OPEN SOURCE · Business in Cameroon · 4 Nov".
+const linkOf = (mention) => {
+    if (!mention) return null;
+    const d = describe(mention);
+    return { url: d.url, source: d.type === 'News' ? d.source : d.channel, date: d.date };
+};
+
+// ---------------------------------------------------------------------------
+// Stakeholder lens: keyword groups over headlines and snippets
+// ---------------------------------------------------------------------------
+
 const STAKEHOLDERS = [
-    {
-        key: 'authorities',
-        short: 'Public authorities',
-        label: 'Public authorities',
-        color: C.green,
-        terms: ['government', 'ministry', 'minister', 'regulator', 'regulatory', 'commission', 'agency', 'senate', 'parliament',
-            'president', 'governor', 'approval', 'licence', 'license', 'permit', 'authority', 'authorities', 'federal',
-            'court', 'ruling', 'tribunal', 'arbitration', 'agreement', 'signs', 'deal'],
-    },
-    {
-        key: 'investors',
-        short: 'Investors',
-        label: 'Investors and markets',
-        color: C.blue,
-        terms: ['investor', 'investors', 'shares', 'shareholder', 'shareholders', 'stock', 'dividend', 'results', 'earnings',
-            'revenue', 'profit', 'pdmr', 'director', 'dealings', 'trading', 'analyst', 'analysts', 'bond', 'financing',
-            'acquisition', 'stake', 'valuation', 'listing'],
-    },
-    {
-        key: 'industry',
-        short: 'Industry peers',
-        label: 'Industry and technical peers',
-        color: C.purple,
-        terms: ['conference', 'summit', 'panel', 'technical', 'engineering', 'nape', 'exhibition', 'forum', 'industry',
-            'partner', 'partnership', 'contract', 'supplier', 'operator', 'presentation', 'webinar'],
-    },
-    {
-        key: 'communities',
-        short: 'Communities',
-        label: 'Communities and customers',
-        color: C.orange,
-        terms: ['community', 'communities', 'host', 'residents', 'customers', 'customer', 'youth', 'protest', 'farmers',
-            'villagers', 'csr', 'scholarship', 'consumers', 'tariff', 'outage', 'compensation'],
-    },
+    { key: 'investors', label: 'Investors', terms: ['investor', 'investors', 'shares', 'shareholder', 'shareholders', 'stock', 'dividend', 'results', 'earnings', 'revenue', 'profit', 'pdmr', 'director', 'dealings', 'trading', 'analyst', 'analysts', 'bond', 'financing', 'acquisition', 'stake', 'valuation', 'listing', 'disclosure'] },
+    { key: 'authorities', label: 'Public authorities', terms: ['government', 'ministry', 'minister', 'regulator', 'regulatory', 'commission', 'agency', 'senate', 'parliament', 'president', 'governor', 'approval', 'licence', 'license', 'permit', 'authority', 'authorities', 'federal', 'court', 'ruling', 'tribunal', 'arbitration'] },
+    { key: 'industry', label: 'Industry peers', terms: ['conference', 'summit', 'panel', 'technical', 'engineering', 'nape', 'exhibition', 'forum', 'industry', 'partner', 'partnership', 'contract', 'supplier', 'operator', 'presentation', 'webinar'] },
+    { key: 'communities', label: 'Host communities', terms: ['community', 'communities', 'host', 'residents', 'customers', 'customer', 'youth', 'protest', 'farmers', 'villagers', 'csr', 'scholarship', 'consumers', 'tariff', 'outage', 'compensation', 'local'] },
 ];
 
-const textOf = (mention) => `${mention.title || ''} ${mention.description || ''}`.toLowerCase();
+const textOf = (m) => `${m.title || ''} ${m.description || ''}`.toLowerCase();
 const wordPattern = (terms) => new RegExp(`(^|[^\\p{L}])(${terms.join('|')})($|[^\\p{L}])`, 'u');
 
-const buildStakeholders = (mentions) => {
-    const total = mentions.length;
-    const mapped = new Set();
-    const groups = STAKEHOLDERS.map((group) => {
-        const pattern = wordPattern(group.terms);
-        const items = mentions.filter((m) => pattern.test(textOf(m)));
-        items.forEach((m) => mapped.add(m));
-        const top = [...items].sort(byImpact)[0];
-        return {
-            key: group.key,
-            label: group.label,
-            short: group.short,
-            color: group.color,
-            items: items.length,
-            share: share(items.length, total),
-            tones: countTones(items),
-            actions: sumBy(items, (m) => m.engagement),
-            views: sumBy(items, (m) => m.views),
-            top: top ? describeItem(top) : null,
-        };
-    });
-    return { groups, unmapped: total - mapped.size, total };
-};
+const stakeholderCounts = (items) => STAKEHOLDERS.map((group) => {
+    const pattern = wordPattern(group.terms);
+    return { label: group.label, count: items.filter((m) => pattern.test(textOf(m))).length };
+});
 
 // ---------------------------------------------------------------------------
 // Service sections
 // ---------------------------------------------------------------------------
+
+const RISK_STANCE = { high: 'Immediate control', medium: 'Active watch', low: 'Verify first' };
+
+// A category for a service strength, from its own wording, as the template labels
+// each proof card.
+const strengthLabel = (text) => {
+    const t = String(text || '').toLowerCase();
+    if (/technical|expert|conference|presentation|engineer|professional/.test(t)) return 'Professional credibility';
+    if (/project|renewable|hydro|solar|plant|pipeline|milestone/.test(t)) return 'Project narrative';
+    if (/investor|share|market|financ|results/.test(t)) return 'Investor confidence';
+    if (/news|media|coverage|article|press|visibility|footprint/.test(t)) return 'Earned-media visibility';
+    return 'Reputation strength';
+};
+// Whether a count opened the sentence, so the next one is written in lower case.
+const outsideLead = (n) => Boolean(n);
+
+// Owner a recommendation most likely sits with, from its own wording. Shown as a
+// suggested owner, as in the template.
+const ownerOf = (text) => {
+    const t = String(text || '').toLowerCase();
+    if (/legal|arbitration|claim|lawsuit|litigation|disclosure|filing|investor|shareholder|regulator/.test(t)) return 'Investor relations + legal';
+    if (/monitor|track|audit|measure|listening|baseline|review|screen|exclu|attribut|data/.test(t)) return 'Media intelligence';
+    return 'Corporate affairs';
+};
 
 const readService = (r) => {
     const overview = r.reputation_overview || {};
     const exec = r.executive_summary || {};
     const audience = r.audience_and_visibility || {};
     const outlook = r.reputation_outlook || {};
+    const drivers = r.conversation_drivers || {};
     const platforms = list(r.sentiment_analysis?.platforms);
+    const analysis = r.platform_analysis || {};
+    const sectionText = (...names) => names.map((name) => str(list(r.report_sections).find((s) => str(s?.section).toLowerCase() === name)?.content)).find(Boolean) || '';
+    const driver = (item) => ({ title: str(item?.topic) || str(item?.title), body: str(item?.description) || str(item?.impact) });
 
     return {
+        headline: str(exec.headline),
+        summary: str(exec.summary),
+        position: splitLead(overview.narrative) || splitLead(exec.overall_reputation_assessment),
         score: number(overview.reputation_score) ?? number(exec.reputation_score),
-        status: str(overview.reputation_status),
-        risk: str(overview.risk_level),
-        visibility: str(overview.visibility_status),
         outlook: str(outlook.outlook),
         confidence: str(outlook.confidence),
+        watchpoints: strings(outlook.key_watchpoints, 5),
         mentions: number(audience.total_mentions),
         reach: number(audience.total_reach),
         sentiment: number(r.sentiment_analysis?.overall?.average_score),
         sentimentLabel: str(r.sentiment_analysis?.overall?.classification),
-        channels: ['news', 'twitter', 'youtube', 'linkedin'].map((id) => {
+        channels: Object.fromEntries(['news', 'twitter', 'youtube', 'linkedin'].map((id) => {
             const row = platforms.find((item) => channelIdOf(item?.platform) === id) || {};
-            return {
-                id,
-                label: { news: 'Online news', twitter: 'X', youtube: 'YouTube', linkedin: 'LinkedIn' }[id],
-                mentions: number(row.mentions) ?? 0,
+            const detail = analysis[id] || {};
+            return [id, {
+                mentions: number(row.mentions),
                 reach: number(row.reach),
                 score: number(row.average_score),
-                classification: str(row.classification),
-            };
-        }),
+                role: str(detail.role),
+                analysis: str(detail.analysis) || str(row.analysis),
+            }];
+        })),
+        assets: list(drivers.positive_drivers).map(driver).filter((d) => d.title).slice(0, 4),
+        pressures: list(drivers.negative_drivers).map(driver).filter((d) => d.title).slice(0, 4),
+        strengths: list(r.key_reputation_strengths)
+            .map((item) => ({ title: str(item?.title), body: str(item?.description), evidence: str(item?.evidence) }))
+            .filter((item) => item.title)
+            .slice(0, 4),
         risks: list(r.reputation_risks)
             .map((item) => ({
                 title: str(item?.title),
-                severity: str(item?.severity),
-                platform: str(item?.platform),
-                impact: str(item?.potential_impact),
-                response: str(item?.recommended_response),
+                level: levelOf(item?.severity),
+                body: str(item?.recommended_response) || str(item?.potential_impact),
             }))
             .filter((item) => item.title)
             .slice(0, 4),
         opportunities: list(r.reputation_opportunities)
-            .map((item) => ({ title: str(item?.title), action: str(item?.recommended_action) || str(item?.description) }))
+            .map((item) => ({ title: str(item?.title), body: str(item?.recommended_action) || str(item?.description) }))
             .filter((item) => item.title)
-            .slice(0, 2),
+            .slice(0, 4),
         recommendations: list(r.strategic_recommendations)
             .map((item, index) => ({
-                rank: number(item?.priority) ?? index + 1,
+                rank: number(item?.priority) ?? { high: 1, medium: 2, low: 3 }[levelOf(item?.priority)] ?? index + 1,
                 order: index,
                 title: str(item?.recommendation),
-                reason: str(item?.reason),
-                impact: str(item?.expected_impact),
+                reason: str(item?.reason) || str(item?.rationale),
+                impact: str(item?.expected_impact) || str(item?.success_measure),
+                owner: str(item?.owner) || str(item?.responsible_team) || str(item?.department),
             }))
             .filter((item) => item.title)
             .sort((a, b) => (a.rank - b.rank) || (a.order - b.order))
-            .slice(0, 4),
-        watchpoints: strings(outlook.key_watchpoints, 4),
-        sources: list(r.evidence_and_methodology?.source_references || r.source_references)
-            .map((item) => ({ title: str(item?.title), source: str(item?.platform) || str(item?.url), date: '' }))
-            .filter((item) => item.title)
-            .slice(0, 4),
+            .slice(0, 5),
+        location: r.location_insights?.available ? str(r.location_insights.analysis) : '',
+        lens: sectionText('stakeholder lens', 'stakeholder analysis', 'stakeholders'),
+        conclusion: splitLead(sectionText('conclusion', 'executive conclusion')),
     };
 };
 
-const PRIORITY_COLOR = { high: C.red, medium: C.orange, low: C.blue };
+// ---------------------------------------------------------------------------
+// Findings from the items
+// ---------------------------------------------------------------------------
+
+const buildFromItems = ({ base, svc, brand }) => {
+    const { tone, channels, topics, movement, audience, signals, news, social } = base;
+    const items = base.items;
+    const byType = Object.fromEntries(channels.map((c) => [c.type, c]));
+    const newsTones = byType.News.tones;
+    const { leadTopic, watchTopic } = signals;
+    const negatives = items.filter((m) => toneOfItem(m) === 'negative').sort(byVisibility);
+    const negLeader = [...channels].sort((a, b) => b.tones.negative - a.tones.negative)[0];
+    const topItemOf = (topic) => (topic ? [...topic.items].sort(byVisibility)[0] : null);
+    const [peak, next] = movement.peaks;
+
+    // Readout.
+    const newsFavourable = newsTones.scored > 0 && newsTones.positive / newsTones.scored >= 0.5;
+    const position = svc.position || {
+        title: !tone.hasCounts
+            ? `Coverage leaned ${tone.dominant} on the average score.`
+            : tone.negative > tone.positive
+                ? 'Negative coverage outweighed favourable coverage.'
+                : newsFavourable
+                    ? 'Company-relevant news coverage was mostly favourable.'
+                    : `Coverage was mostly ${tone.dominant}.`,
+        body: [
+            leadTopic ? `${leadTopic.label} coverage offers credible material for communications.` : '',
+            watchTopic ? `${watchTopic.label} calls for a measured, factual response.` : '',
+            tone.negative > 0 ? `${plural(tone.negative, 'negative-coded item')} need an owner.` : '',
+        ].filter(Boolean).join(' ') || `${plural(tone.total, 'item')} matched in this period.`,
+    };
+    const moved = peak
+        ? {
+            title: peak.topics.length ? `${listOf(peak.topics)} coverage` : 'The busiest day',
+            body: `The ${peak.long} peak (${plural(peak.count, 'item')})${peak.topics.length ? ` combined reports on ${listOf(peak.topics)}` : ''}.${next ? ` The next busiest day was ${next.long} (${next.count}).` : ''}`,
+        }
+        : { title: 'No dated coverage', body: 'No matched item carried a publication date, so movement cannot be shown.' };
+    const helped = svc.assets[0] || svc.strengths[0]
+        || (leadTopic
+            ? { title: leadTopic.label, body: `${leadTopic.tones.positive} of ${leadTopic.count} items on ${leadTopic.label} were positive-coded, the most of any repeated term.` }
+            : { title: 'Neutral, factual coverage', body: 'No repeated term carried positive coverage; factual updates kept the tone neutral.' });
+    const watch = svc.watchpoints.length
+        ? { title: 'Watchpoints', body: listOf(svc.watchpoints.slice(0, 3)) }
+        : svc.pressures[0]
+            || (tone.negative > 0
+                ? { title: 'Negative coverage', body: `${plural(tone.negative, 'item')} carried a negative label, most on ${negLeader.label}. Coordinate each response with its owner.` }
+                : watchTopic
+                    ? { title: watchTopic.label, body: `None of its ${plural(watchTopic.count, 'item')} was coded positive. Follow material updates and coordinate any response with the issue owner.` }
+                    : { title: 'Material updates', body: 'Follow disclosures, milestones and any new issue stream, and coordinate responses with their owners.' });
+
+    // Channel architecture.
+    const peakLine = peak
+        ? `Peak: ${peak.short} (${peak.count})${peak.topics.length ? `, on ${listOf(peak.topics)}` : ''}.${next ? ` Next: ${next.short} (${next.count})${next.topics.length ? `, on ${listOf(next.topics)}` : ''}.` : ''}`
+        : 'No dated items to plot.';
+
+    // Sentiment issue card.
+    const issue = tone.negative > 0
+        ? {
+            title: `${plural(tone.negative, 'negative-coded item')} ${tone.negative === 1 ? 'needs' : 'need'} a response`,
+            body: `Most sit on ${negLeader.label}. Route each to its owner with the original post${negatives[0] ? `; the most visible is “${clampText(negatives[0].title, 70)}”` : ''}.`,
+        }
+        : watchTopic
+            ? {
+                title: 'Neutral coverage can still raise a material issue',
+                body: `No screened item was coded negative. The ${plural(watchTopic.count, 'neutral-coded item')} on ${watchTopic.label} carried no positive label, so ${watchTopic.label} remains a watchpoint.`,
+            }
+            : { title: 'No material issue flagged by the labels', body: 'Labels describe language, not consequence. Keep reviewing neutral items for developments the labels miss.' };
+
+    // Platform analysis.
+    const ROLE = {
+        News: 'Credibility and scrutiny',
+        Twitter: 'Commentary and rapid updates',
+        Youtube: 'Video awareness',
+        Linkedin: 'Professional audience',
+    };
+    const platformCards = [
+        ['Twitter', 'twitter', 'green'],
+        ['News', 'news', 'blue'],
+        ['Youtube', 'youtube', 'cream'],
+        ['Linkedin', 'linkedin', 'blue'],
+    ].map(([type, id, tint]) => {
+        const c = byType[type];
+        const service = svc.channels[id];
+        if (c.count === 0) {
+            return {
+                type,
+                label: `${c.label} · no match`,
+                title: 'No company-relevant item captured',
+                body: `No ${c.label} item passed the inclusion rules. The sample cannot show how stakeholders discussed ${brand} on ${c.label}.`,
+                link: null,
+                tint: 'panel',
+            };
+        }
+        const cTopics = topics
+            .map((t) => ({ label: t.label, n: t.items.filter((m) => m.type === type).length }))
+            .filter((t) => t.n > 0)
+            .sort((a, b) => b.n - a.n)
+            .slice(0, 3)
+            .map((t) => t.label);
+        const top = [...c.items].sort(byVisibility)[0];
+        const single = c.count === 1;
+        const generated = single
+            ? `The single ${c.unit}${cTopics[0] ? ` covered ${cTopics[0]}` : ` was ${describe(top).title ? `“${clampText(describe(top).title, 60)}”` : 'captured'}`}. Its ${toneOfItem(top) || 'unscored'} label${top.views ? ` and ${formatViews(top.views)} recorded views` : ''} do not establish a wider pattern.`
+            : `${Lead(c.tones.positive)} of ${c.count} ${c.units} ${c.tones.positive === 1 ? 'was' : 'were'} positive-coded${c.tones.negative ? `, ${c.tones.negative} negative` : ''}.${cTopics.length ? ` Coverage included ${listOf(cTopics)}.` : ''}`;
+        return {
+            type,
+            label: `${c.label} · ${plural(c.count, 'item')}`,
+            title: service.role || (single ? 'One item, not a trend' : ROLE[type]),
+            body: service.analysis || generated,
+            link: linkOf(top),
+            tint,
+        };
+    });
+
+    // Narrative map.
+    const positiveTopics = [...topics].filter((t) => t.tones.positive > 0)
+        .sort((a, b) => (b.tones.positive - a.tones.positive) || (b.count - a.count));
+    const assets = svc.assets.length ? svc.assets : positiveTopics.slice(0, 4).map((t) => ({
+        title: t.label,
+        body: `${t.tones.positive} of ${plural(t.count, 'item')} positive-coded${sumBy(t.items, (m) => m.views) ? `; ${formatViews(sumBy(t.items, (m) => m.views))} recorded views or proxy units` : ''}.`,
+    }));
+    const pressureTopics = [...topics].filter((t) => t.tones.scored >= 2 && t.tones.positive === 0)
+        .sort((a, b) => (b.tones.negative - a.tones.negative) || (b.count - a.count));
+    const pressures = svc.pressures.length ? svc.pressures : [
+        ...pressureTopics.slice(0, 2).map((t) => ({
+            title: t.label,
+            body: `${plural(t.count, 'item')}, none positive-coded${t.tones.negative ? `; ${t.tones.negative} negative` : ''}. Neutral language can still carry a substantive issue.`,
+        })),
+        tone.negative > 0 && { title: 'Negative-coded coverage', body: `${plural(tone.negative, 'item')} carried a negative label, most on ${negLeader.label}.` },
+        { title: 'Entity ambiguity', body: 'Unrelated name matches are screened out, but ambiguous mentions can still inflate attention.' },
+        { title: 'Limited stakeholder evidence', body: 'The monitored content does not measure how stakeholders responded.' },
+    ].filter(Boolean).slice(0, 4);
+    const groups = stakeholderCounts(items).sort((a, b) => b.count - a.count);
+    const lens = svc.lens || `Items touching each group: ${groups.map((g) => `${g.label} ${g.count}`).join(' · ')} (keyword-mapped). These show where questions are likely to come from, not measured stakeholder opinions.`;
+
+    // Proof system.
+    const topicFor = (text) => {
+        const words = String(text || '').toLowerCase().split(/\W+/).filter((w) => w.length > 3);
+        return topics.find((t) => words.some((w) => t.label.toLowerCase().includes(w))) || null;
+    };
+    const posNews = byType.News.items.filter((m) => toneOfItem(m) === 'positive').sort(byVisibility)[0];
+    const topNews = [...byType.News.items].sort(byVisibility)[0];
+    const socialItems = items.filter((m) => m.type !== 'News');
+    const topSocial = [...socialItems].sort((a, b) => (b.engagement - a.engagement) || (b.views - a.views))[0];
+    const proof = svc.strengths.length
+        ? svc.strengths.map((s) => ({ label: strengthLabel(`${s.title} ${s.body} ${s.evidence}`), title: s.title, body: s.body || s.evidence, link: linkOf(topItemOf(topicFor(`${s.title} ${s.evidence}`))) }))
+        : [
+            newsTones.positive > 0 && {
+                label: 'Sector visibility',
+                title: 'Favourable earned media',
+                body: `${Lead(newsTones.positive)} of ${plural(byType.News.count, 'screened news item')} ${newsTones.positive === 1 ? 'was' : 'were'} positive-coded. Use the articles as evidence of coverage, not independent proof of delivery.`,
+                link: linkOf(posNews),
+            },
+            topSocial && topSocial.engagement > 0 && {
+                label: 'Audience response',
+                title: 'The most-engaged social post',
+                body: `The ${describe(topSocial).channel} post on ${describe(topSocial).date} drew ${formatViews(topSocial.views)} views and ${plural(topSocial.engagement, 'recorded action')}.`,
+                link: linkOf(topSocial),
+            },
+            leadTopic && {
+                label: 'Narrative asset',
+                title: 'A concrete story to follow',
+                body: `${leadTopic.label} featured in ${plural(leadTopic.count, 'item')} across ${listOf(SENTIMENT_CHANNELS.filter((c) => leadTopic.items.some((m) => m.type === c.type)).map((c) => inline(c.label)))}. Cite reported facts separately from any later milestone.`,
+                link: linkOf(topItemOf(leadTopic)),
+            },
+            byType.News.count > 0 && {
+                label: 'Earned-media visibility',
+                title: 'A measurable news footprint',
+                body: `${plural(byType.News.count, 'online item')} carried about ${formatViews(news.views)} visibility proxy units; that does not establish reader counts or unique reach.`,
+                link: linkOf(topNews),
+            },
+        ].filter(Boolean).slice(0, 4);
+
+    // Risk and opportunity radar.
+    const lowChannels = channels.filter((c) => c.count > 0 && c.count <= 2).map((c) => c.label);
+    const risks = svc.risks.length
+        ? svc.risks.map((rk) => ({ title: `${RISK_STANCE[rk.level]} · ${rk.title}`, body: rk.body }))
+        : [
+            tone.negative > 0
+                ? { title: 'Immediate control · negative coverage', body: `${plural(tone.negative, 'item')} carried a negative label, most on ${negLeader.label}. Route each to its owner.` }
+                : { title: 'Immediate control · monitoring noise', body: 'Investigate when an apparent volume spike contains ambiguous or sensitive keyword matches.' },
+            watchTopic && { title: `Active watch · ${clampText(watchTopic.label, 26)}`, body: 'Escalate on a material filing, ruling, status change or conflicting disclosure.' },
+            { title: 'Verify first · adverse coverage', body: 'Confirm company attribution, substance and amplification before escalating a new issue.' },
+            lowChannels.length && { title: 'Coverage gap · low-volume channels', body: `${listOf(lowChannels)}: wait for corroborated items across periods before assigning a direction.` },
+        ].filter(Boolean).slice(0, 4);
+    const opportunities = svc.opportunities.length ? svc.opportunities : [
+        leadTopic && { title: `${clampText(leadTopic.label, 30)} storytelling`, body: 'Show the verified stage, the next milestone and what it means for stakeholders.' },
+        topSocial && topSocial.engagement > 0 && { title: 'Thought leadership', body: `Turn the best-performing ${describe(topSocial).channel} content into clear, sourced explainers.` },
+        newsTones.positive > 0 && { title: 'Earned media', body: 'Brief the outlets that already covered the company favourably when there is a real update.' },
+        { title: 'Measurement quality', body: 'Audit exclusions weekly and count only attributable coverage in the report.' },
+    ].filter(Boolean).slice(0, 4);
+    const radarLine = `Lead with ${leadTopic ? `${leadTopic.label} evidence` : 'delivery proof'}; keep ${watchTopic ? `the ${watchTopic.label} response` : 'issue responses'} and monitoring controls separate.`;
+    const radarLink = watchTopic ? { ...linkOf(topItemOf(watchTopic)), label: `${watchTopic.label} coverage` } : null;
+
+    // Recommendations.
+    const recommendations = svc.recommendations.length
+        ? svc.recommendations.map((rec) => ({
+            owner: rec.owner || ownerOf(`${rec.title} ${rec.reason}`),
+            title: rec.title,
+            body: [rec.reason, rec.impact && `Success: ${rec.impact}`].filter(Boolean).join(' '),
+        }))
+        : [
+            { owner: 'Media intelligence', title: 'Keep only attributable mentions', body: `Audit excluded matches weekly. Success: each reported item has a clear link to ${brand}.` },
+            { owner: 'Corporate affairs', title: leadTopic ? `Lead with ${clampText(leadTopic.label, 26)} evidence` : 'Lead with verifiable evidence', body: 'Prepare sourced updates on the strongest stories. Success: coverage cites a verifiable milestone or contribution.' },
+            (watchTopic || tone.negative > 0) && { owner: 'Investor relations + legal', title: `Prepare one cleared line${watchTopic ? ` on ${clampText(watchTopic.label, 24)}` : ''}`, body: 'Distinguish claims, procedural updates and outcomes. Success: accurate descriptions in priority coverage.' },
+            { owner: 'Corporate affairs', title: 'Verify new adverse signals before responding', body: 'Check authorship, relevance and traction. Success: no public escalation on an unverified post.' },
+            { owner: 'Media intelligence', title: 'Set a recurring channel-quality review', body: 'Track attribution, views and observed actions by channel. Compare trends only on a consistent basis.' },
+        ].filter(Boolean).slice(0, 5);
+    const watchpoints = svc.watchpoints.length
+        ? listOf(svc.watchpoints)
+        : `${listOf([
+            ...pressureTopics.slice(0, 2).map((t) => `${t.label} developments`),
+            leadTopic && `${leadTopic.label} milestones`,
+            'any negative-coded coverage',
+        ].filter(Boolean))}.`;
+
+    // Conclusion and method note.
+    const total = tone.total;
+    const small = total > 0 && total < SMALL_SAMPLE;
+    const countries = audience.rows.filter((r) => r.kind === 'country').slice(0, 3);
+    const outside = [
+        audience.regional && `${Lead(audience.regional)} regional ${audience.regional === 1 ? 'tag' : 'tags'}`,
+        audience.none && `${(outsideLead(audience.regional) ? Lead(audience.none).toLowerCase() : Lead(audience.none))} ${audience.none === 1 ? 'blank' : 'blanks'}`,
+    ].filter(Boolean);
+    const conclusion = svc.conclusion || {
+        title: tone.hasCounts && tone.negative > tone.positive
+            ? 'Contain the negative coverage before amplifying the positive.'
+            : tone.hasCounts && tone.positive > 0
+                ? 'Strengthen the reputation with evidence of delivery.'
+                : 'Give neutral coverage a verifiable story.',
+        body: [
+            newsFavourable ? 'Relevant news was mostly favourable' : `Coverage was mostly ${tone.dominant}`,
+            small ? ', but the screened sample is too small to establish broad trust or a change in reputation.' : '; it describes coverage, not verified public opinion.',
+            svc.outlook ? ` The report service rates the outlook ${svc.outlook.toLowerCase()}${svc.confidence ? ` (${svc.confidence.toLowerCase()} confidence)` : ''}.` : ' Treat the outlook as conditional on delivery and material disclosures.',
+        ].join(''),
+    };
+    const method = [
+        {
+            title: 'Coverage and inclusion',
+            tint: 'blue',
+            body: `All analysis uses the ${plural(total, `distinct ${brand} item`)} that passed brand-relevance screening. Monitoring window: ${base.period.label}.${base.method.lastItem ? ` Latest matched item: ${base.method.lastItem}.` : ''}`,
+        },
+        {
+            title: 'What the sample can support',
+            tint: 'cream',
+            body: `${small ? `${Lead(total)} items provide a snapshot of monitored coverage. The sample does not support a change in public trust or a momentum rating` : `${plural(total, 'item')} describe monitored coverage, not verified public opinion. Trust and momentum need a comparable earlier period`}.${svc.score !== null ? ` The report service’s ${Math.round(svc.score)}/100 score is its own assessment, not a verified trust measure.` : ''}`,
+        },
+        {
+            title: 'Counting and measurement',
+            tint: 'green',
+            body: 'Canonical URLs and post IDs remove repeats. Items that name the brand count; unrelated name matches do not. Social views and recorded actions are kept separate from the publisher visibility proxy.',
+        },
+        {
+            title: 'Geography and evidence limits',
+            tint: 'panel',
+            body: `${countries.length ? `Country tags: ${countries.map((c) => `${c.name} ${c.count}`).join(', ')}.` : 'No item carried a country tag.'}${outside.length ? ` ${listOf(outside)} remain outside that split.` : ''} Tags are not audience locations; no public-opinion inference is made.`,
+        },
+    ];
+
+    return {
+        readout: { position, moved, helped, watch },
+        peakLine,
+        issue,
+        platformCards,
+        narrative: { assets, pressures, lens },
+        proof,
+        radar: { risks, opportunities, line: radarLine, link: radarLink },
+        recommendations,
+        watchpoints,
+        conclusion,
+        method,
+        socialViewChannels: social.channels.filter((c) => c.views > 0).map((c) => c.label),
+    };
+};
+
+// ---------------------------------------------------------------------------
+// Findings from a saved response alone
+// ---------------------------------------------------------------------------
+
+const buildFromService = ({ svc, brand, period }) => {
+    const channelRow = (id, label) => ({ id, label, count: svc.channels[id].mentions ?? 0, reach: svc.channels[id].reach });
+    const rows = [channelRow('twitter', 'X'), channelRow('news', 'Online news'), channelRow('youtube', 'YouTube'), channelRow('linkedin', 'LinkedIn')];
+    const total = svc.mentions ?? sumBy(rows, (r) => r.count);
+    return {
+        rows,
+        total,
+        readout: {
+            position: svc.position || (svc.headline ? { title: svc.headline, body: '' } : null),
+            moved: svc.assets[0] || svc.pressures[0] || null,
+            helped: svc.strengths[0] || svc.assets[1] || null,
+            watch: svc.watchpoints.length ? { title: 'Watchpoints', body: listOf(svc.watchpoints.slice(0, 3)) } : svc.pressures[0] || null,
+        },
+        platformCards: [['twitter', 'X', 'green'], ['news', 'Online news', 'blue'], ['youtube', 'YouTube', 'cream'], ['linkedin', 'LinkedIn', 'blue']]
+            .map(([id, label, tint]) => {
+                const c = svc.channels[id];
+                const count = c.mentions ?? 0;
+                return {
+                    type: id,
+                    label: count ? `${label} · ${plural(count, 'item')}` : `${label} · no match`,
+                    title: c.role || (count ? `${label} coverage` : 'No company-relevant item captured'),
+                    body: c.analysis || (count ? `${plural(count, 'mention')}${c.score !== null ? ` with an average score of ${c.score > 0 ? '+' : ''}${c.score.toFixed(2)}` : ''}.` : `The report service recorded no ${label} mentions.`),
+                    link: null,
+                    tint: count ? tint : 'panel',
+                };
+            }),
+        narrative: (svc.assets.length || svc.pressures.length)
+            ? { assets: svc.assets, pressures: svc.pressures.length ? svc.pressures : svc.risks.map((rk) => ({ title: rk.title, body: rk.body })), lens: svc.lens || 'These are communications needs, not measured stakeholder opinions.' }
+            : null,
+        proof: svc.strengths.map((s) => ({ label: strengthLabel(`${s.title} ${s.body} ${s.evidence}`), title: s.title, body: s.body || s.evidence, link: null })),
+        radar: {
+            risks: svc.risks.map((rk) => ({ title: `${RISK_STANCE[rk.level]} · ${rk.title}`, body: rk.body })),
+            opportunities: svc.opportunities,
+            line: 'Risks and opportunities as assessed by the report service.',
+            link: null,
+        },
+        recommendations: svc.recommendations.map((rec) => ({
+            owner: rec.owner || ownerOf(`${rec.title} ${rec.reason}`),
+            title: rec.title,
+            body: [rec.reason, rec.impact && `Success: ${rec.impact}`].filter(Boolean).join(' '),
+        })),
+        watchpoints: svc.watchpoints.length ? listOf(svc.watchpoints) : '',
+        conclusion: svc.conclusion || {
+            title: svc.headline || 'Reputation intelligence summary',
+            body: [svc.summary, svc.outlook && `Outlook: ${svc.outlook}${svc.confidence ? ` (${svc.confidence.toLowerCase()} confidence)` : ''}.`].filter(Boolean).join(' '),
+        },
+        method: [
+            { title: 'Coverage and inclusion', tint: 'blue', body: `Figures are the report service’s totals for ${brand}: ${plural(total, 'mention')} across ${period}.` },
+            { title: 'What the sample can support', tint: 'cream', body: `The service’s figures describe monitored coverage, not verified public opinion.${svc.score !== null ? ` Its ${Math.round(svc.score)}/100 score is its own assessment, not a verified trust measure.` : ''}` },
+            { title: 'Counting and measurement', tint: 'green', body: 'Saved reports keep the service’s totals, not the item list, so tone counts, daily movement and linked sources are not shown.' },
+            { title: 'Geography and evidence limits', tint: 'panel', body: svc.location || 'Location signals were not available for this report. No public-opinion inference is made.' },
+        ],
+    };
+};
 
 // ---------------------------------------------------------------------------
 
@@ -242,290 +566,88 @@ export const buildReputationModel = ({ brand, summary = {}, mentions = [], respo
     const start = validDate(startDate) ? startDate : range.start_date && toDate(range.start_date);
     const end = validDate(endDate) ? endDate : range.end_date && toDate(range.end_date);
     const brandName = str(meta.brand_name) || brand || '—';
-    const service = readService(r);
-
+    const svc = readService(r);
     const itemsMode = mentions.length > 0;
-    const base = itemsMode
-        ? buildReportModel({ brands: [brandName], summaries: [summary], mentionsByBrand: [mentions], startDate: start, endDate: end, getLocationName })
-        : null;
+    const name = clampText(brandName, 40);
 
-    const L = clampText(brandName, 26);
-    const total = base ? base.tone.total : (service.mentions ?? sumBy(service.channels, (c) => c.mentions));
+    const shell = { hasReport: Boolean(report), brand: brandName, itemsMode, score: svc.score };
 
-    // Lead theme: the most common. Watch theme: among themes with at least two
-    // items, the one with the lowest positive share - the issue to keep apart.
-    const themeRows = base ? base.themes.rows : [];
-    const leadTheme = themeRows[0] || null;
-    const watchTheme = [...themeRows]
-        .filter((t) => t.items >= 2 && t.positivePct !== null && t !== leadTheme)
-        .sort((a, b) => (a.positivePct - b.positivePct) || (b.items - a.items))[0]
-        || ([...themeRows].filter((t) => t.positivePct !== null).sort((a, b) => a.positivePct - b.positivePct)[0] ?? null);
-    const watchToneLine = (theme) => {
-        if (!theme?.tones) return '';
-        const { positive, neutral, negative, scored } = theme.tones;
-        if (scored === 0) return 'Not scored';
-        if (neutral === scored) return `All ${scored} coded neutral`;
-        return `${positive} positive / ${neutral} neutral / ${negative} negative`;
-    };
-
-    const peak = base?.trend.peak || null;
-    const peakShare = peak ? share(peak.total, total) : null;
-    const peakName = peak ? (peak.isFirst && base.trend.granularity === 'week' ? 'First-week' : `Peak ${base.trend.granularity === 'week' ? 'week' : 'day'}`) : '';
-
-    // The theme most present in the busiest window, to explain the peak.
-    const peakDriver = (() => {
-        if (!peak || !peak.from) return null;
-        const inPeak = (m) => {
-            if (!validDate(m.publishedAt)) return false;
-            const day = new Date(m.publishedAt);
-            day.setHours(0, 0, 0, 0);
-            return day >= peak.from && day <= peak.to;
-        };
-        return themeRows
-            .map((t) => ({ theme: t, items: t.matches.filter(inPeak).length }))
-            .sort((a, b) => b.items - a.items)[0];
-    })();
-
-    const stakeholders = itemsMode ? buildStakeholders(mentions) : null;
-
-    // Status: the service's assessment when it gives one, otherwise from the counts.
-    const negShare = base ? base.tone.pct.negative : 0;
-    const dataStatus = !base
-        ? null
-        : negShare >= 15 ? 'Act' : base.tone.negative > 0 || (watchTheme && watchTheme.positivePct < 25) ? 'Watch' : 'Stable';
-    const status = {
-        label: capitalize(service.status) || dataStatus || '—',
-        source: service.status ? 'service' : 'data',
-        level: levelOf(service.risk || (dataStatus === 'Act' ? 'high' : dataStatus === 'Stable' ? 'low' : 'medium')),
-    };
-
-    // Risk and opportunity table.
-    const evidenceFor = (title) => {
-        const lower = title.toLowerCase();
-        const theme = themeRows.find((t) => lower.includes(t.label.toLowerCase()));
-        return theme ? `${plural(theme.items, 'item')} · ${theme.positivePct === null ? 'unscored' : `${theme.positivePct.toFixed(0)}% positive`}` : '';
-    };
-    const serviceRows = [
-        ...service.risks.map((risk) => ({
-            title: risk.title,
-            kind: 'risk',
-            priority: capitalize(risk.severity) || 'Medium',
-            level: levelOf(risk.severity),
-            evidence: evidenceFor(risk.title) || risk.platform || '—',
-            signal: risk.response || risk.impact,
-        })),
-        ...service.opportunities.map((opp) => ({
-            title: opp.title,
-            kind: 'opportunity',
-            priority: 'Opportunity',
-            level: 'low',
-            evidence: evidenceFor(opp.title) || '—',
-            signal: opp.action,
-        })),
-    ].slice(0, 5);
-    const dataRows = !base ? [] : [
-        watchTheme && {
-            title: `“${clampText(watchTheme.label, 28)}” coverage`,
-            kind: 'risk',
-            priority: watchTheme.tones?.negative > 0 ? 'High' : 'Watch',
-            level: watchTheme.tones?.negative > 0 ? 'high' : 'medium',
-            evidence: `${plural(watchTheme.items, 'item')} · ${watchTheme.positivePct.toFixed(0)}% positive`,
-            signal: 'A formal notice, ruling or filing; any rise in negative items',
-        },
-        base.tone.negative > 0 && (() => {
-            const channel = [...base.channels].sort((a, b) => b.tones.negative - a.tones.negative)[0];
-            return {
-                title: `Negative items on ${channel.label}`,
-                kind: 'risk',
-                priority: negShare >= 15 ? 'High' : 'Medium',
-                level: negShare >= 15 ? 'high' : 'medium',
-                evidence: `${channel.tones.negative} of ${base.tone.negative} negative items`,
-                signal: 'Repeat coverage or pickup by a second outlet',
-            };
-        })(),
-        leadTheme && leadTheme !== watchTheme && {
-            title: `“${clampText(leadTheme.label, 28)}” narrative`,
-            kind: 'opportunity',
-            priority: 'Opportunity',
-            level: 'low',
-            evidence: `${plural(leadTheme.items, 'item')} · ${leadTheme.positivePct === null ? 'unscored' : `${leadTheme.positivePct.toFixed(0)}% positive`}`,
-            signal: 'A documented milestone that can be cited',
-        },
-        share(base.geography.tagged, base.geography.total) < 50 && {
-            title: 'Location metadata gap',
-            kind: 'risk',
-            priority: 'Low',
-            level: 'low',
-            evidence: `${pct1(base.geography.tagged, base.geography.total)} country-tagged`,
-            signal: 'Tagged share above 50% before any regional read',
-        },
-    ].filter(Boolean);
-    const riskRows = serviceRows.length ? serviceRows : dataRows;
-
-    // Evidence log: the most visible items behind the watch and lead themes.
-    const evidenceLog = (() => {
-        if (!base) return [];
-        const rows = [];
-        const seen = new Set();
-        [watchTheme, leadTheme].filter(Boolean).forEach((theme) => {
-            [...theme.matches].sort(byImpact).slice(0, 3).forEach((m) => {
-                if (seen.has(m)) return;
-                seen.add(m);
-                rows.push({ ...describeItem(m), theme: theme.label });
-            });
+    if (itemsMode) {
+        const base = buildSentimentModel({
+            brands: [brandName],
+            summaries: [summary],
+            mentionsByBrand: [mentions],
+            startDate: start,
+            endDate: end,
+            getLocationName,
         });
-        [...mentions].sort(byImpact).forEach((m) => {
-            if (rows.length >= 6 || seen.has(m)) return;
-            seen.add(m);
-            rows.push({ ...describeItem(m), theme: '—' });
-        });
-        return rows.slice(0, 6);
-    })();
-
-    // Priorities: the service's recommendations, else from the data.
-    const priorities = service.recommendations.length
-        ? {
-            source: 'service',
-            items: service.recommendations.map((rec) => ({
-                title: clampText(rec.title, 64),
-                body: clampText(rec.reason, 150),
-                metric: clampText(rec.impact || `Priority ${rec.rank}`, 34),
-                color: [C.red, C.green, C.blue, C.purple][Math.min(3, rec.rank - 1)] || C.blue,
-            })),
-        }
-        : {
-            source: 'data',
-            items: !base ? [] : [
-                watchTheme && {
-                    title: `Keep a dated fact sheet for “${clampText(watchTheme.label, 24)}”`,
-                    body: 'Log confirmed facts separately from media speculation and review on any formal filing or ruling.',
-                    metric: `${plural(watchTheme.items, 'item')} · ${watchTheme.positivePct.toFixed(0)}% pos`,
-                    color: C.red,
+        const { tone, news, social, channels } = base;
+        const found = buildFromItems({ base, svc, brand: name });
+        const views = social.views;
+        return {
+            ...shell,
+            base,
+            period: base.period,
+            cover: {
+                ring: { total: tone.total, tone },
+                tiles: [
+                    { label: 'Screened mentions', value: formatFull(tone.total), note: 'Distinct company-relevant items', tint: 'green' },
+                    { label: 'News / social', value: `${news.count} / ${social.count}`, note: 'Matched items by source type', tint: 'blue' },
+                    tone.hasCounts
+                        ? { label: 'Positive / neutral', value: `${tone.positive} / ${tone.neutral}`, note: tone.negative ? `${plural(tone.negative, 'negative-coded item')}` : 'No negative-coded items', tint: 'green' }
+                        : { label: 'Net tone (pp)', value: signed1(tone.net), note: 'From the average score', tint: 'green' },
+                    { label: 'Social views', value: formatFull(views), note: `Reported ${found.socialViewChannels.length ? listOf(found.socialViewChannels) : 'social'} views`, tint: 'cream' },
+                ],
+                signal: {
+                    title: svc.headline || base.signals.cover.title,
+                    body: base.signals.cover.body,
                 },
-                leadTheme && leadTheme !== watchTheme && {
-                    title: `Publish “${clampText(leadTheme.label, 24)}” evidence in stages`,
-                    body: 'Separate agreement, approvals, financing and delivery; cite the milestone and its owner.',
-                    metric: `${plural(leadTheme.items, 'item')} · ${leadTheme.positivePct === null ? '—' : `${leadTheme.positivePct.toFixed(0)}% pos`}`,
-                    color: C.green,
-                },
-                stakeholders && stakeholders.groups.some((g) => g.items === 0) && {
-                    title: 'Broaden direct stakeholder evidence',
-                    body: `No items mapped to ${stakeholders.groups.filter((g) => g.items === 0).map((g) => g.label.toLowerCase()).join(' or ')}. Collect primary material rather than inferring reaction from tone.`,
-                    metric: `${stakeholders.groups.filter((g) => g.items === 0).length} groups with 0 items`,
-                    color: C.blue,
-                },
-                {
-                    title: 'Set a baseline before scoring reputation',
-                    body: 'Use a comparable prior period and verified trust inputs before reporting an index or momentum.',
-                    metric: 'No prior-period baseline',
-                    color: C.purple,
-                },
-            ].filter(Boolean).slice(0, 4),
+            },
+            architecture: {
+                rows: [...channels].sort((a, b) => b.count - a.count).map((c) => ({ type: c.type, label: c.label, count: c.count })),
+                tiles: [
+                    { label: 'X · recorded views', value: formatFull(channels.find((c) => c.type === 'Twitter').views), note: plural(channels.find((c) => c.type === 'Twitter').count, 'matched post'), tint: 'blue' },
+                    { label: 'YouTube · recorded views', value: formatFull(channels.find((c) => c.type === 'Youtube').views), note: plural(channels.find((c) => c.type === 'Youtube').count, 'matched video'), tint: 'blue' },
+                    { label: 'News · visibility proxy', value: formatFull(news.views), note: 'Proxy units; not people', tint: 'cream' },
+                    base.measured[3] && { ...base.measured[3], label: 'Social actions', note: `Likes and comments; ${base.measured[3].note.charAt(0).toLowerCase()}${base.measured[3].note.slice(1)}` },
+                ],
+                movement: base.movement,
+                peakLine: found.peakLine,
+                note: 'Recorded social views and news visibility proxy units are not comparable and should not be added together. Unique reach is unavailable.',
+            },
+            sentiment: { tone, channels, issue: found.issue, netLabel: base.netLabel },
+            ...found,
         };
+    }
 
-    // Copy - one sentence per slide, from the counts.
-    const verdict = base
-        ? [
-            leadTheme ? `“${leadTheme.label}” led coverage with ${leadTheme.items} of ${total} items.` : `${formatFull(total)} items were screened.`,
-            watchTheme && watchTheme !== leadTheme ? `“${watchTheme.label}” (${plural(watchTheme.items, 'item')}, ${watchTheme.positivePct.toFixed(0)}% positive) is a separate issue to monitor.` : '',
-            base.tone.negative > 0 ? `${plural(base.tone.negative, 'negative item')} recorded.` : 'No negative items were recorded.',
-            'Coverage tone does not establish stakeholder trust.',
-        ].filter(Boolean).join(' ')
-        : [
-            str(r.executive_summary?.headline),
-            service.score !== null ? `The report service scores reputation at ${Math.round(service.score)}/100.` : '',
-            service.risks.length ? `${plural(service.risks.length, 'risk')} flagged, led by ${service.risks[0].title.toLowerCase()}.` : '',
-        ].filter(Boolean).join(' ') || `${formatFull(total)} mentions in the period.`;
-
-    const separate = leadTheme && watchTheme && leadTheme !== watchTheme;
-    const groupsByItems = stakeholders ? [...stakeholders.groups].sort((a, b) => b.items - a.items) : [];
-    const silent = stakeholders ? stakeholders.groups.filter((g) => g.items === 0) : [];
-
-    const titles = {
-        brief: separate
-            ? `“${clampText(leadTheme.label, 22)}” and “${clampText(watchTheme.label, 22)}” need separate responses`
-            : leadTheme ? `${L}’s coverage centred on “${clampText(leadTheme.label, 26)}”` : `${L}’s reputation readout`,
-        signals: base && base.tone.positive > 0
-            ? `${base.tone.positive} positive mentions do not establish stakeholder trust`
-            : 'Coverage tone is measured; trust is not',
-        stakeholders: groupsByItems[0]?.items
-            ? `${groupsByItems[0].short} drew ${groupsByItems[0].items} of ${total} items${silent.length ? `; ${silent[0].short.toLowerCase()} gave no direct signal` : ''}`
-            : 'No stakeholder group was clearly visible',
-        risk: riskRows[0]
-            ? `${clampText(riskRows.find((row) => row.kind === 'risk')?.title || riskRows[0].title, 40)} is the priority watchpoint`
-            : 'No priority watchpoint in this period',
-        workflow: separate
-            ? `“${clampText(leadTheme.label, 20)}” and “${clampText(watchTheme.label, 20)}” claims need separate sign-off`
-            : 'Each claim needs a source and sign-off before it is repeated',
-        priorities: priorities.source === 'service' ? 'Priorities for the next monitoring period' : 'Verify updates and keep the facts current',
-    };
-
-    const takeaways = {
-        signals: base
-            ? `${base.tone.positive} positive, ${base.tone.neutral} neutral and ${base.tone.negative} negative items. Use them to prompt an evidence review, not as a proxy for confidence.`
-            : '',
-        narrative: separate
-            ? `“${leadTheme.label}” led on volume (${leadTheme.items}); “${watchTheme.label}” carried the weakest tone at ${watchTheme.positivePct.toFixed(0)}% positive.`
-            : '',
-        trend: peak
-            ? `${peak.label} carried ${peak.total} of ${total} items${peakDriver?.items ? `, led by “${peakDriver.theme.label}” (${peakDriver.items})` : ''}. Timing is not evidence of a change in trust.`
-            : '',
-        stakeholders: stakeholders
-            ? `${stakeholders.unmapped} of ${total} items mapped to no group. Reactions are not inferred from coverage tone.`
-            : '',
-        risk: base
-            ? (base.tone.negative === 0
-                ? 'No negative items in this sample, so no active media crisis is evidenced. A verified legal or operating event would change the assessment.'
-                : `${plural(base.tone.negative, 'negative item')} (${base.tone.pct.negative.toFixed(1)}%) in this sample. Review each against its source before responding.`)
-            : 'Priorities and responses are the report service’s assessment from the monitored data.',
-        workflow: 'Label an agreement, procedural step or milestone as such; do not present it as delivery or resolution.',
-    };
-
-    const readout = {
-        headline: separate ? 'Opportunity and scrutiny coexist' : base && base.tone.negative > 0 ? 'Scrutiny needs a response' : 'Coverage is visible, not yet tested',
-        body: base
-            ? [
-                leadTheme ? `“${leadTheme.label}” gives a narrative to build on (${plural(leadTheme.items, 'item')}).` : '',
-                separate ? `“${watchTheme.label}” is a separate issue (${watchToneLine(watchTheme).toLowerCase()}).` : '',
-                'Keep milestone and issue communications distinct, each with an owner and a source.',
-            ].filter(Boolean).join(' ')
-            : str(r.executive_summary?.summary) || verdict,
-    };
-
-    const generatedOn = new Date();
-    const generatedLabel = generatedOn.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
-
+    // A saved report: the service's totals and written sections only.
+    const period = { label: formatPeriod(range.start_date || startDate, range.end_date || endDate), timeZone: '' };
+    const found = buildFromService({ svc, brand: name, period: period.label });
+    const newsCount = found.rows.find((row) => row.id === 'news').count;
     return {
-        hasReport: Boolean(report),
-        brand: brandName,
-        itemsMode,
-        base,
-        total,
-        period: {
-            label: str(range.label) || periodLabel(start, end),
-            short: periodLabel(start, end, true),
+        ...shell,
+        base: null,
+        period,
+        cover: {
+            ring: { total: found.total, channels: found.rows },
+            tiles: [
+                { label: 'Reported mentions', value: formatFull(found.total), note: 'Report service total', tint: 'green' },
+                { label: 'News / social', value: `${newsCount} / ${Math.max(0, found.total - newsCount)}`, note: 'Mentions by source type', tint: 'blue' },
+                { label: 'Average sentiment', value: svc.sentiment === null ? '—' : `${svc.sentiment > 0 ? '+' : ''}${svc.sentiment.toFixed(3)}`, note: svc.sentimentLabel || 'Report service score', tint: 'green' },
+                { label: 'Reported reach', value: svc.reach === null ? '—' : exact(svc.reach), note: 'Platform estimate, not unique people', tint: 'cream' },
+            ],
+            signal: { title: svc.headline || 'Reputation intelligence summary', body: clampText(svc.summary, 220) },
         },
-        footer: `ArabyProphet  /  ${clampText(brandName, 36)}  /  Reputation Intelligence  /  ${periodLabel(start, end, true)}`,
-        sourceLine: itemsMode
-            ? base.sourceLine
-            : `Source: ArabyProphet report service. Rebuilt ${generatedLabel}.`,
-        service,
-        leadTheme,
-        watchTheme,
-        watchToneLine: watchToneLine(watchTheme),
-        peak: peak ? { ...peak, share: peakShare, name: peakName } : null,
-        stakeholders,
-        status,
-        riskRows,
-        riskSource: serviceRows.length ? 'service' : 'data',
-        evidenceLog,
-        evidence: base ? base.method.evidence : service.sources,
-        priorities,
-        copy: { verdict, titles, takeaways, readout },
-        priorityColor: PRIORITY_COLOR,
+        architecture: {
+            rows: found.rows.map((row) => ({ type: row.id, label: row.label, count: row.count })),
+            tiles: found.rows.map((row) => ({ label: `${row.label} · reported reach`, value: row.reach === null ? '—' : exact(row.reach), note: plural(row.count, 'mention'), tint: row.id === 'news' ? 'cream' : 'blue' })),
+            movement: null,
+            peakLine: '',
+            note: 'Reach figures are the report service’s platform estimates, not unique people, and are not comparable across channels.',
+        },
+        sentiment: null,
+        ...found,
     };
 };
-
-const plural = (n, word) => `${formatFull(n)} ${word}${n === 1 ? '' : 's'}`;
 
 export default buildReputationModel;

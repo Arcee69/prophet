@@ -38,6 +38,24 @@ const waitForImages = async (node) => {
     })));
 };
 
+// The captured page is a flat image, so a source title would not open anything.
+// Every [data-pdf-link] box gets a link annotation at the same place on the PDF page.
+const addLinks = (pdf, pageNode, page) => {
+    const links = [...pageNode.querySelectorAll('[data-pdf-link]')];
+    if (links.length === 0) return;
+    const frame = pageNode.getBoundingClientRect();
+    if (!frame.width || !frame.height) return;
+    const mmX = page.width / frame.width;
+    const mmY = page.height / frame.height;
+    links.forEach((node) => {
+        const url = node.getAttribute('data-pdf-link');
+        if (!/^https?:\/\//i.test(url || '')) return;
+        const box = node.getBoundingClientRect();
+        if (!box.width || !box.height) return;
+        pdf.link((box.left - frame.left) * mmX, (box.top - frame.top) * mmY, box.width * mmX, box.height * mmY, { url });
+    });
+};
+
 // `page` is the PDF page size in mm. It defaults to A4 portrait; the sentiment deck
 // passes a 16:9 landscape slide. Each captured node must have the same aspect ratio.
 export const exportReportPdf = async (
@@ -78,6 +96,7 @@ export const exportReportPdf = async (
 
         if (index > 0) pdf.addPage(format, page.orientation);
         pdf.addImage(image, 'JPEG', 0, 0, page.width, page.height, undefined, 'FAST');
+        addLinks(pdf, pages[index], page);
     }
 
     pdf.save(fileName);

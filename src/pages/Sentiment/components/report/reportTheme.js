@@ -49,6 +49,114 @@ export const DECK_TONE_COLORS = {
 export const FONT_DECK = "'Inter', 'Helvetica Neue', Arial, sans-serif";
 
 // ---------------------------------------------------------------------------
+// Report template (client brief, December 2026)
+//
+// Tinted tiles with no border, a navy signal bar, a brown section eyebrow and a
+// footer line. Sentiment Intelligence uses it now; the other two editions move to
+// it next.
+// ---------------------------------------------------------------------------
+
+export const BRIEF_COLORS = {
+    ink: '#131A2B',
+    inkSoft: '#3D4859',
+    muted: '#5E6878',
+    faint: '#97A1AF',
+    line: '#DFE5EC',
+    eyebrow: '#A6500E',
+    green: '#1F6A47',
+    blue: '#1D5E9B',
+    brown: '#A6500E',
+    red: '#BF3446',
+    slate: '#6B7588',
+    greenTint: '#E3F0E8',
+    blueTint: '#E9F0FB',
+    creamTint: '#FAF0E1',
+    redTint: '#FBECEC',
+    slateTint: '#EEF1F6',
+    panel: '#F3F4F8',
+    track: '#E6EAF0',
+    navy: '#131A2A',
+    amber: '#F5AA55',
+};
+
+// Tone on the template: positive green, neutral slate, negative red. Every tone mark
+// sits beside its count or label, so identity never rests on colour alone.
+export const BRIEF_TONE_COLORS = {
+    positive: BRIEF_COLORS.green,
+    neutral: BRIEF_COLORS.slate,
+    negative: BRIEF_COLORS.red,
+    unscored: '#C9D0DA',
+};
+
+// ---------------------------------------------------------------------------
+// Competitive Intelligence template (client brief, December 2026)
+//
+// A 16:10 page rather than 16:9: 1280 x 800 CSS px on a 338.67 x 211.67 mm PDF page.
+// Green and orange stripe on top, a running header, bordered cards with a coloured
+// left edge, and one colour per brand used everywhere that brand appears.
+// ---------------------------------------------------------------------------
+
+export const CI_SLIDE_WIDTH = 1280;
+export const CI_SLIDE_HEIGHT = 800;
+export const CI_PDF_PAGE = { width: 338.67, height: 211.67, orientation: 'landscape' };
+
+export const CI_COLORS = {
+    ink: '#0F2137',
+    inkSoft: '#2E4157',
+    muted: '#4D5F78',
+    faint: '#8C9BAE',
+    line: '#C8D5E2',
+    rule: '#D5DEE8',
+    navy: '#0D2038',
+    blue: '#1452A0',
+    green: '#0E6B47',
+    brown: '#9A4206',
+    orange: '#F0A020',
+    crimson: '#A0294F',
+    rowAlt: '#EAF1FA',
+    track: '#E3EAF2',
+    greenTint: '#DDF0E6',
+    greenEdge: '#B9DCC8',
+    creamTint: '#FDF0C5',
+    creamEdge: '#E5D6A5',
+    blueTint: '#DCEAFB',
+    blueEdge: '#B7CFEA',
+    paleBlue: '#E6EEF8',
+    pinkTint: '#F8DDE7',
+    pinkEdge: '#E8BFCF',
+    orangeTint: '#FDE5D1',
+    orangeEdge: '#EDC8A8',
+};
+
+// Lead brand first, then competitors in board order. Every brand is named beside
+// its colour, so identity never rests on colour alone.
+export const CI_BRAND_PALETTE = [
+    { color: CI_COLORS.green, tint: CI_COLORS.greenTint, edge: CI_COLORS.greenEdge },
+    { color: CI_COLORS.brown, tint: CI_COLORS.orangeTint, edge: CI_COLORS.orangeEdge },
+    { color: CI_COLORS.blue, tint: CI_COLORS.blueTint, edge: CI_COLORS.blueEdge },
+    { color: CI_COLORS.crimson, tint: CI_COLORS.pinkTint, edge: CI_COLORS.pinkEdge },
+];
+
+export const CI_TONE_COLORS = {
+    positive: CI_COLORS.green,
+    neutral: CI_COLORS.muted,
+    negative: CI_COLORS.crimson,
+};
+
+// Reputation Intelligence uses the sentiment template's frame with a green and gold
+// band along the top.
+export const REPUTATION_STRIPE = { left: BRIEF_COLORS.green, right: '#E0A800', split: 0.72 };
+
+// Channel identity in the coverage-mix bars, as in the template. Bars are
+// direct-labelled, so X and LinkedIn sharing a blue family stays readable.
+export const BRIEF_CHANNEL_COLORS = {
+    News: '#F2861F',
+    Twitter: '#1C88CB',
+    Youtube: '#DC2E31',
+    Linkedin: '#0A4F96',
+};
+
+// ---------------------------------------------------------------------------
 // Formatting
 // ---------------------------------------------------------------------------
 

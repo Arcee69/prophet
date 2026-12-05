@@ -18,14 +18,14 @@ import SentimentBrand from './SentimentBrand'
 import SentimentTable from './SentimentTable'
 import AnalysisLoader from '../../../components/AnalysisLoader'
 import SentimentReportDocument from './report/SentimentReportDocument'
-import buildReportModel from './report/buildReportModel'
+import buildSentimentModel from './report/buildSentimentModel'
 import ReputationReportDocument from './report/ReputationReportDocument'
 import buildReputationModel from './report/buildReputationModel'
 import buildReputationPayload, { REPUTATION_REPORT_TYPE } from './report/reputationPayload'
 import ComparativeReportDocument from './report/ComparativeReportDocument'
 import buildComparativeModel from './report/buildComparativeModel'
 import buildComparativePayload, { COMPARATIVE_REPORT_TYPE } from './report/comparativePayload'
-import { SLIDE_PDF_PAGE, SLIDE_WIDTH, slugify } from './report/reportTheme'
+import { CI_PDF_PAGE, SLIDE_PDF_PAGE, SLIDE_WIDTH, slugify } from './report/reportTheme'
 import { screenSources } from '../../../utils/brandRelevance'
 import exportReportPdf from '../../../utils/exportReportPdf'
 import exportPagePdf from '../../../utils/exportPagePdf'
@@ -856,7 +856,7 @@ const Compare = ({ search, setSearchList, initialRange }) => {
     //
     // Export Analysis captures this screen as it is: every chart and card in its
     // current state. The Generate Report editions are purpose-built, print-laid-out
-    // decks instead; for Sentiment Intelligence, buildReportModel recomputes every
+    // decks instead; for Sentiment Intelligence, buildSentimentModel recomputes every
     // figure for every brand so the deck can stand on its own.
     // ----------------------------------------------------------------------
 
@@ -873,15 +873,19 @@ const Compare = ({ search, setSearchList, initialRange }) => {
     // Guards the capture against the progress updates below re-entering the effect.
     const exportRunning = useRef(false);
 
-    const reportModel = useMemo(() => buildReportModel({
-        brands,
-        summaries: screenedSummaries,
-        mentionsByBrand,
-        startDate,
-        endDate,
-        colorAt,
-        getLocationName,
-    }), [brands, screenedSummaries, mentionsByBrand, startDate, endDate]);
+    // Built only while a Sentiment Intelligence export is running: the topic and
+    // movement analysis has no reason to re-run on every board update.
+    const buildingSentiment = exportState.active && exportState.kind === 'sentiment';
+    const reportModel = useMemo(() => (buildingSentiment
+        ? buildSentimentModel({
+            brands,
+            summaries: screenedSummaries,
+            mentionsByBrand,
+            startDate,
+            endDate,
+            getLocationName,
+        })
+        : null), [buildingSentiment, brands, screenedSummaries, mentionsByBrand, startDate, endDate]);
 
     // Export Analysis: the page exactly as it is on screen, charts and all.
     const handleDownloadPDF = async () => {
@@ -1003,7 +1007,8 @@ const Compare = ({ search, setSearchList, initialRange }) => {
                 await exportReportPdf(reportDocRef.current, {
                     fileName: `${slugify(subject)}-${edition.slug}.pdf`,
                     // Every generated edition is a 16:9 slide deck.
-                    ...(SLIDE_EDITIONS.has(exportState.kind) ? { page: SLIDE_PDF_PAGE } : {}),
+                    // Competitive Intelligence uses the client's 16:10 template page.
+                    ...(SLIDE_EDITIONS.has(exportState.kind) ? { page: exportState.kind === 'comparative' ? CI_PDF_PAGE : SLIDE_PDF_PAGE } : {}),
                     onProgress: ({ page, total }) => {
                         if (mounted) setExportState((prev) => ({ ...prev, page, total }));
                     }
